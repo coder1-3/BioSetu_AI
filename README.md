@@ -3,15 +3,9 @@
 <img src="Visuals/banner.png" alt="BioSetu AI Banner" width="100%" />
 
 <br/>
-
-[![Competition](https://img.shields.io/badge/National_Startup_Awards-6.0_(NSA_6.0)-059669?style=for-the-badge&logo=trophy&logoColor=white)](https://www.startupindia.gov.in/)
-[![Domain](https://img.shields.io/badge/AgriTech_%26_Circular_Economy-GOBARdhan-16A34A?style=for-the-badge&logo=leaf&logoColor=white)](#)
-[![Tech Stack](https://img.shields.io/badge/Python_|_OpenCV_|_ISRO_Bhuvan-2563EB?style=for-the-badge&logo=python&logoColor=white)](#)
-[![Unit Economics](https://img.shields.io/badge/Net_Margin-₹750_/_Trip_(13.9%25)-D97706?style=for-the-badge)](#)
-
 <h3>🌾 <i>"UberPool for Tractors & Tempos" — Turning Farm Waste & Cattle Dung into Profitable Circular Bio-Fertilizer</i> 🚜</h3>
 
-[Explore Architecture](#-system-architecture--circular-loop) • [Unit Economics](#-proven-unit-economics-single-pooled-trip) • [3-Minute Live Demo](#-prototype-workflow-3-minute-jury-demo) • [Team Blueprint](#-engineering-team--work-distribution)
+[Unit Economics](#-proven-unit-economics-single-pooled-trip) • [3-Minute Live Demo]() • [Team Blueprint](#-engineering-team--work-distribution)
 
 </div>
 
@@ -52,7 +46,7 @@ BioSetu AI operates an asset-light, B2B marketplace and hyperlocal logistics eng
 ### 🌍 Real-World 6-Stage Execution Workflow
 | Stage | Operational Module | Key Mechanism & Impact |
 | :--- | :--- | :--- |
-| **Stage 1** | 🛰️ **Harvest Hotspot Detection** | Queries free **ISRO VEDAS** satellite crop maps to identify villages harvesting crops this week before stubble burning occurs; FPOs onboard farmers in Gujarati/Hindi. |
+| **Stage 1** | 🛰️ **Harvest Hotspot Detection** | Queries free **ISRO VEDAS** satellite crop maps to identify villages harvesting crops this week before stubble burning occurs; FPOs onboard farmers in regional language. |
 | **Stage 2** | 👁️ **OpenCV Waste & Moisture AI** | Segments pile area from smartphone photos to lock exact weight (tonnes) and flags high-moisture piles for sun-drying prior to pickup. |
 | **Stage 3** | 📍 **Smart Multi-Farm Pooling** | Groups 3 neighboring farms within 18–20 km until pooled supply reaches **3.0 tonnes**, sequencing stops for minimum fuel burn. |
 | **Stage 4** | 🚛 **Rapido-Style Driver Dispatch** | Dispatches local registered drivers with pre-bundled labor; driver scans farmer QR codes at each stop using turn-by-turn GPS. |
@@ -76,17 +70,6 @@ BioSetu AI achieves immediate unit-level profitability on every **18 km pooled t
 | **👨‍🌾 Farmer Payout (Supply Side)** | 3 farmers paid ₹1,000/tonne instantaneously at farm gate | `- ₹3,000` |
 | **🚚 Logistics & Labor Payout** | Mini-truck / tractor driver + loading helper (18 km route) | `- ₹1,650` |
 | **📈 BioSetu Net Platform Margin** | **Blended marketplace + logistics take-rate (~13.9% per trip)** | **`₹750 / trip`** |
-
----
-
-## ⚡ Prototype Workflow (3-Minute Jury Demo)
-
-Our Phase 1 MVP demonstrates the complete end-to-end transaction cycle in under 3 minutes using pre-seeded farm nodes in the **Vadodara–Anand agricultural belt** (2 farms @ 1.0T each = 2.0T waiting, so a single live upload triggers a full 3.0T dispatch):
-
-1. **📱 Farmer View (`OpenCV + Subsidy Check`):** Upload a photo of a cow-dung or crop-waste pile. OpenCV draws bounding contours, outputs `1.0 Tonne` & moisture status, locks a `₹1,000` payout, and checks GOBARdhan subsidy eligibility in 3 clicks.
-2. **🛰️ Admin / Map View (`Route Pooling + ISRO Bhuvan`):** Reaching `3.0 Tonnes` across 3 farms within 18 km automatically triggers shortest-path sequencing (`Farm A → Farm B → Farm C → Biogas Plant`) overlaid on **OpenStreetMap + ISRO Bhuvan WMS** satellite imagery.
-3. **🚜 Driver View (`Rapido-Style Dispatch`):** Accept the `₹1,650` pooled trip (including helper), launch one-tap Google Maps navigation, and check off farm pickups.
-4. **💸 Plant Delivery & Backhaul (`Auto Split + Bio-Slurry`):** Confirming delivery at the plant automatically splits the `₹5,400` B2B payment (`₹3,000` farmers, `₹1,650` driver, `₹750` BioSetu margin) and unlocks wholesale bio-slurry ordering for the return trip.
 
 ---
 
