@@ -89,9 +89,9 @@ def _segment_waste_pile(img: np.ndarray) -> tuple[np.ndarray | None, np.ndarray 
     blurred = cv2.GaussianBlur(img, (7, 7), 0)
     hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
 
-    # Stricter organic waste color ranges (exclude low-saturation walls, towels, furniture):
+    # Stricter organic waste color ranges (exclude low-saturation walls, skin, towels, furniture):
     # 1) Cow dung / compost: warm brown, olive-brown, dark earth tones with real saturation
-    dung_mask = cv2.inRange(hsv, np.array([5, 50, 22]), np.array([28, 255, 195]))
+    dung_mask = cv2.inRange(hsv, np.array([5, 50, 18]), np.array([28, 255, 195]))
     # 2) Crop residue / straw / husk: golden, tan, yellow-brown (higher saturation to avoid dry dirt)
     crop_mask = cv2.inRange(hsv, np.array([15, 75, 95]), np.array([38, 255, 255]))
 
@@ -129,9 +129,10 @@ def _segment_waste_pile(img: np.ndarray) -> tuple[np.ndarray | None, np.ndarray 
         if lap_std < 5.8 or textured_frac < 0.14:
             continue
 
-        # Verify actual organic color coverage inside contour
+        # Verify actual organic color coverage and saturation inside contour (rejects skin/shirts/walls)
         color_cov = float(np.mean(color_mask[cand_mask > 0] > 0))
-        if color_cov < 0.55:
+        mean_s = float(np.mean(hsv[:, :, 1][cand_mask > 0]))
+        if color_cov < 0.55 or mean_s < 105.0:
             continue
 
         m = cv2.moments(c)
