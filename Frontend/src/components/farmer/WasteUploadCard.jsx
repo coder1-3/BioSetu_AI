@@ -168,8 +168,15 @@ export default function WasteUploadCard() {
     runUploadAnalysis(file, cameraDistanceM, null);
   }
 
+  const isPhotoBlocked = Boolean(
+    farmerEstimate?.fraud_flagged ||
+    farmerEstimate?.waste_detected === false ||
+    Number(farmerEstimate?.weight ?? farmerEstimate?.tonnes ?? 0) <= 0 ||
+    String(farmerEstimate?.moisture || '').toLowerCase().includes('blocked')
+  );
+
   function handleList() {
-    if (!farmerEstimate || farmerEstimate.fraud_flagged || !farmerEstimate.waste_detected) return;
+    if (!farmerEstimate || isPhotoBlocked) return;
 
     const farm = {
       id: `farm-${Date.now()}`,
@@ -204,9 +211,6 @@ export default function WasteUploadCard() {
   }
 
   const blockedByFraud = Boolean(farmerEstimate?.fraud_flagged);
-  const noPile = farmerEstimate && farmerEstimate.waste_detected === false;
-  const tooWet = Boolean(farmerEstimate?.sun_dry_flagged);
-  const canList = Boolean(farmerEstimate && farmerEstimate.waste_detected && !blockedByFraud && !tooWet);
 
   return (
     <div className="bg-white rounded-xl border border-stone-200 shadow-sm p-5 space-y-4">
@@ -402,47 +406,53 @@ export default function WasteUploadCard() {
       {/* RESULTS & LIST BUTTON */}
       {!listed && !analyzing && farmerEstimate && (
         <div className="space-y-3">
+          {/* Estimation result tiles */}
           <div className="grid grid-cols-3 gap-2 sm:gap-3">
             <ResultTile
-              value={noPile ? '0.00 T' : `${farmerEstimate.weight} T`}
-              label={farmerEstimate.type || 'Est. Weight'}
-              good={!noPile && !blockedByFraud}
+              value={`${farmerEstimate.weight} T`}
+              label="Est. Weight"
+              good={!isPhotoBlocked && Number(farmerEstimate.weight) > 0}
             />
             <ResultTile
               value={farmerEstimate.moisture}
               label="Moisture"
-              good={!tooWet && !noPile && !blockedByFraud}
+              good={!isPhotoBlocked && farmerEstimate.moisture === 'Good'}
             />
             <ResultTile
-              value={`₹${Number(farmerEstimate.payout || 0).toLocaleString('en-IN')}`}
+              value={`₹${farmerEstimate.payout.toLocaleString('en-IN')}`}
               label="Your Payout"
-              good={canList}
+              good={!isPhotoBlocked && Number(farmerEstimate.payout) > 0}
             />
           </div>
 
-          <button
-            onClick={handleList}
-            disabled={!canList}
-            className={`w-full min-h-[48px] py-3.5 px-4 rounded-xl font-bold text-base transition-all shadow-sm ${
-              canList
-                ? 'bg-forest text-white hover:bg-forest-light active:scale-[0.99]'
-                : 'bg-stone-300 text-stone-600 cursor-not-allowed'
-            }`}
-          >
-            {blockedByFraud
-              ? 'Payout Blocked — Generated Photo Detected'
-              : noPile
-              ? 'Point Camera at Waste Pile First'
-              : tooWet
-              ? 'Sun-Dry Pile First to Unlock Payout'
-              : '✓ List This Waste for Pickup'}
-          </button>
+          {isPhotoBlocked ? (
+            <div className="space-y-2">
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs sm:text-sm font-semibold text-center">
+                Fake, AI-generated, or invalid waste photo detected. Please upload a real photo of your farm waste pile.
+              </div>
+              <button
+                type="button"
+                disabled
+                className="w-full min-h-[48px] bg-stone-300 text-stone-500 py-3.5 px-4 rounded-xl font-bold text-base cursor-not-allowed"
+              >
+                Pickup Blocked — Upload Real Photo
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={handleList}
+              className="w-full min-h-[48px] bg-forest text-white py-3.5 px-4 rounded-xl font-bold text-base
+                         hover:bg-forest-light transition-all active:scale-[0.99] shadow-sm"
+            >
+              ✓ List This Waste for Pickup
+            </button>
+          )}
 
           <button
             onClick={handleReset}
-            className="w-full min-h-[40px] text-stone-500 py-2 text-sm hover:text-stone-700"
+            className="w-full min-h-[44px] text-stone-500 py-2.5 text-sm hover:text-stone-700"
           >
-            Reset
+            {isPhotoBlocked ? 'Try Another Photo' : 'Cancel'}
           </button>
         </div>
       )}

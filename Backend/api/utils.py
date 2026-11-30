@@ -2,6 +2,13 @@ import base64
 import math
 import numpy as np
 
+from .route_optimizer import (
+    optimize_route as _friend_optimize_route,
+    haversine_km,
+    route_distance,
+    build_google_maps_url,
+)
+
 try:
     import cv2
     CV2_AVAILABLE = True
@@ -104,24 +111,47 @@ def haversine(lat1, lng1, lat2, lng2):
 
 def compute_optimized_route(farms, plant=None):
     plant = plant or PLANT_LOCATION
-    ordered = sorted(
-        farms,
-        key=lambda f: haversine(f["lat"], f["lng"], plant["lat"], plant["lng"]),
-        reverse=True,
-    )
-    total_distance = 0.0
-    if ordered:
-        prev = ordered[0]
-        for nxt in ordered[1:]:
-            total_distance += haversine(prev["lat"], prev["lng"], nxt["lat"], nxt["lng"])
-            prev = nxt
-        total_distance += haversine(prev["lat"], prev["lng"], plant["lat"], plant["lng"])
 
-    dist_rounded = round(total_distance, 1)
+    # Normalize payload keys so your friend's untouched model always receives 'tonnes'
+    formatted_farms = []
+    for idx, f in enumerate(farms or []):
+        tonnes = float(f.get("tonnes") or f.get("wasteTonnes") or 1.0)
+        formatted_farms.append({
+            **f,
+            "id": f.get("id") or f.get("listing_code") or f"F{idx + 1}",
+            "lat": float(f["lat"]),
+            "lng": float(f["lng"]),
+            "tonnes": tonnes,
+        })
+
+    result = _friend_optimize_route(formatted_farms, plant)
+    ready_trucks = result.get("ready_trucks", [])
+
+    if ready_trucks:
+        truck = ready_trucks[0]
+        ordered = truck["ordered_stops"]
+        dist_rounded = round(float(truck["straight_line_km"]), 1)
+        maps_url = truck["google_maps_url"]
+    else:
+        # Fallback if total load is under 3.0 T during single-farm preview
+        pool = result.get("waiting_farms") or formatted_farms
+        ordered = sorted(
+            pool,
+            key=lambda f: haversine_km(f["lat"], f["lng"], plant["lat"], plant["lng"]),
+            reverse=True,
+        )
+        dist_rounded = round(route_distance(ordered, plant), 1)
+        maps_url = build_google_maps_url(ordered, plant)
+
     return {
         "sequence": [f.get("id") for f in ordered],
         "farms": ordered,
         "totalDistanceKm": dist_rounded,
         "estimatedTimeMin": int(round(dist_rounded * 3)),
         "plant": plant,
+        "googleMapsUrl": maps_url,
+        "optimizerStatus": result.get("status", "ready"),
+        "readyTrucks": ready_trucks,
+        "waitingFarms": result.get("waiting_farms", []),
+        "excludedFarms": result.get("excluded_farms", []),
     }
