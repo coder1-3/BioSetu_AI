@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { useAppState, useAppDispatch } from '../../context/AppContext';
+import { useAppDispatch } from '../../context/AppContext';
 import {
   loginFarmer,
   registerFarmer,
@@ -9,24 +9,15 @@ import {
   requestPasswordReset,
   confirmPasswordReset,
 } from '../../services/api';
-import {
-  DEMO_FARMERS,
-  DEMO_DRIVERS,
-  ADMIN_CREDENTIALS,
-  VILLAGES,
-} from '../../data/mockData';
+import { VILLAGES } from '../../data/mockData';
 import {
   BioSetuLogoMark,
-  LeafBadge,
   FarmerBadge,
   TruckBadge,
   FactoryBadge,
   AlertBadge,
-  SparkBadge,
-  MapPinBadge,
   LockBadge,
   CheckBadge,
-  ShieldCheckBadge,
   EyeBadge,
   EyeOffBadge,
   UploadCloudBadge,
@@ -75,7 +66,7 @@ function PasswordInput({
 }
 
 /**
- * Custom Styled File Upload Card (replaces default browser "Choose File" button)
+ * Custom Styled File Upload Card
  */
 function FileUploadCard({
   label,
@@ -93,7 +84,6 @@ function FileUploadCard({
         {label}
       </label>
 
-      {/* Hidden native input */}
       <input
         type="file"
         ref={inputRef}
@@ -112,7 +102,6 @@ function FileUploadCard({
       />
 
       {!fileInfo ? (
-        /* Empty Dropzone / Upload Trigger */
         <div
           onClick={() => inputRef.current?.click()}
           className="border-2 border-dashed border-stone-300 hover:border-forest rounded-xl p-4 bg-stone-50/70 hover:bg-forest/5 cursor-pointer text-center transition-all flex flex-col items-center justify-center gap-1.5 group"
@@ -128,7 +117,6 @@ function FileUploadCard({
           </div>
         </div>
       ) : (
-        /* File Selected Card */
         <div className="p-3 bg-emerald-50/70 border border-emerald-300 rounded-xl flex items-center justify-between gap-3 shadow-2xs">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center flex-shrink-0">
@@ -173,7 +161,6 @@ function FileUploadCard({
 
 export default function UnifiedLogin() {
   const dispatch = useAppDispatch();
-  const { currentTrip } = useAppState();
 
   const [activeRole, setActiveRole] = useState('farmer'); // 'farmer' | 'driver' | 'admin'
 
@@ -184,11 +171,10 @@ export default function UnifiedLogin() {
   const [farmerName, setFarmerName] = useState('');
   const [farmerVillage, setFarmerVillage] = useState(VILLAGES[0]);
 
-  // Driver Login state (Supports Mobile OR Plate Number + Required Password)
+  // Driver Login state
   const [driverIsRegister, setDriverIsRegister] = useState(false);
-  const [driverIdentifier, setDriverIdentifier] = useState(''); // Mobile OR Plate
+  const [driverIdentifier, setDriverIdentifier] = useState('');
   const [driverPassword, setDriverPassword] = useState('');
-  const [autoPreloadTrip, setAutoPreloadTrip] = useState(!currentTrip);
 
   // Driver Registration Form state
   const [driverRegName, setDriverRegName] = useState('');
@@ -207,8 +193,8 @@ export default function UnifiedLogin() {
 
   // Forgot Password modal state
   const [showForgotModal, setShowForgotModal] = useState(false);
-  const [forgotRole, setForgotRole] = useState('farmer'); // 'farmer' | 'driver'
-  const [forgotStep, setForgotStep] = useState(1); // 1 = mobile, 2 = otp + new password, 3 = success
+  const [forgotRole, setForgotRole] = useState('farmer');
+  const [forgotStep, setForgotStep] = useState(1);
   const [forgotMobile, setForgotMobile] = useState('');
   const [forgotOtp, setForgotOtp] = useState('');
   const [forgotNewPassword, setForgotNewPassword] = useState('');
@@ -220,7 +206,6 @@ export default function UnifiedLogin() {
 
   // ----------------- HANDLERS -----------------
 
-  // Farmer submit
   async function handleFarmerSubmit(e) {
     e.preventDefault();
     setError('');
@@ -254,23 +239,6 @@ export default function UnifiedLogin() {
     }
   }
 
-  // 1-Click Demo Farmer
-  async function handleDemoFarmerClick(farmer) {
-    setError('');
-    setFarmerMobile(farmer.mobile);
-    setFarmerPassword('farmer123');
-    setLoading(true);
-    try {
-      const res = await loginFarmer({ mobile: farmer.mobile, password: 'farmer123' });
-      dispatch({ type: 'LOGIN_SUCCESS', payload: { role: 'farmer', user: res.farmer } });
-    } catch {
-      dispatch({ type: 'LOGIN_SUCCESS', payload: { role: 'farmer', user: farmer } });
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  // Driver Login submit (Accepts Mobile OR Plate + Required Password)
   async function handleDriverSubmit(e) {
     e.preventDefault();
     setError('');
@@ -288,10 +256,6 @@ export default function UnifiedLogin() {
         password: driverPassword,
       });
 
-      if (autoPreloadTrip) {
-        dispatch({ type: 'PRELOAD_DRIVER_TRIP' });
-      }
-
       dispatch({ type: 'LOGIN_SUCCESS', payload: { role: 'driver', user: res.driver } });
     } catch (err) {
       setError(err.message || 'Driver authentication failed.');
@@ -300,7 +264,6 @@ export default function UnifiedLogin() {
     }
   }
 
-  // Driver Registration submit
   async function handleDriverRegisterSubmit(e) {
     e.preventDefault();
     setError('');
@@ -329,10 +292,6 @@ export default function UnifiedLogin() {
         licenceFileName: driverLicenceFile?.name || 'licence.jpg',
       });
 
-      if (autoPreloadTrip) {
-        dispatch({ type: 'PRELOAD_DRIVER_TRIP' });
-      }
-
       dispatch({ type: 'LOGIN_SUCCESS', payload: { role: 'driver', user: res.driver } });
     } catch (err) {
       setError(err.message || 'Driver registration failed.');
@@ -341,32 +300,6 @@ export default function UnifiedLogin() {
     }
   }
 
-  // 1-Click Demo Driver
-  async function handleDemoDriverClick(driver) {
-    setError('');
-    setDriverIdentifier(driver.vehicleNo || driver.plate || driver.mobile);
-    setDriverPassword('driver123');
-    setLoading(true);
-    try {
-      const res = await loginDriver({
-        identifier: driver.vehicleNo || driver.plate || driver.mobile,
-        password: 'driver123',
-      });
-      if (autoPreloadTrip) {
-        dispatch({ type: 'PRELOAD_DRIVER_TRIP' });
-      }
-      dispatch({ type: 'LOGIN_SUCCESS', payload: { role: 'driver', user: res.driver } });
-    } catch {
-      if (autoPreloadTrip) {
-        dispatch({ type: 'PRELOAD_DRIVER_TRIP' });
-      }
-      dispatch({ type: 'LOGIN_SUCCESS', payload: { role: 'driver', user: driver } });
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  // Admin submit
   async function handleAdminSubmit(e) {
     e.preventDefault();
     setError('');
@@ -381,30 +314,16 @@ export default function UnifiedLogin() {
     }
   }
 
-  // Demo Admin autofill
-  async function handleAdminAutofill() {
-    setAdminId(ADMIN_CREDENTIALS.adminId);
-    setAdminPassword(ADMIN_CREDENTIALS.password);
-    setError('');
-    setLoading(true);
-    try {
-      const res = await loginAdmin({
-        adminId: ADMIN_CREDENTIALS.adminId,
-        password: ADMIN_CREDENTIALS.password,
-      });
-      dispatch({ type: 'LOGIN_SUCCESS', payload: { role: 'admin', user: res.admin } });
-    } catch (err) {
-      setError(err.message || 'Admin login failed');
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  // Forgot password triggers
   function openForgotPassword(role) {
     setForgotRole(role);
     setForgotStep(1);
-    setForgotMobile(role === 'farmer' ? farmerMobile : (driverIdentifier.replace(/\D/g, '').length === 10 ? driverIdentifier : ''));
+    setForgotMobile(
+      role === 'farmer'
+        ? farmerMobile
+        : driverIdentifier.replace(/\D/g, '').length === 10
+        ? driverIdentifier
+        : ''
+    );
     setForgotOtp('');
     setForgotNewPassword('');
     setForgotMsg('');
@@ -582,7 +501,7 @@ export default function UnifiedLogin() {
                   inputMode="tel"
                   autoComplete="tel"
                   required
-                  placeholder="e.g. 98250 12345"
+                  placeholder="Enter your 10-digit mobile number"
                   value={farmerMobile}
                   onChange={(e) => setFarmerMobile(e.target.value)}
                   className="w-full min-h-[48px] px-4 py-3 border border-stone-300 rounded-xl text-base text-charcoal bg-white focus:outline-none focus:ring-2 focus:ring-forest font-medium"
@@ -611,11 +530,6 @@ export default function UnifiedLogin() {
                   required
                   minLength={6}
                 />
-                {!farmerIsRegister && (
-                  <p className="text-[11px] text-stone-400 mt-1">
-                    Demo Password: <span className="font-mono font-bold text-stone-600">farmer123</span>
-                  </p>
-                )}
               </div>
 
               <button
@@ -645,32 +559,6 @@ export default function UnifiedLogin() {
                   : 'New Farmer? Register New Account'}
               </button>
             </div>
-
-            {/* 1-Click Demo Farmers */}
-            <div className="pt-4 border-t border-stone-100">
-              <div className="flex items-center gap-1.5 text-stone-400 mb-2.5">
-                <SparkBadge className="w-3.5 h-3.5 text-amber-700" />
-                <p className="text-xs font-bold uppercase tracking-wide">
-                  1-Tap Demo Farmer Login:
-                </p>
-              </div>
-              <div className="grid gap-2 grid-cols-1 sm:grid-cols-3">
-                {DEMO_FARMERS.map((farmer) => (
-                  <button
-                    key={farmer.id}
-                    type="button"
-                    onClick={() => handleDemoFarmerClick(farmer)}
-                    className="min-h-[48px] p-3 bg-stone-50 border border-stone-200 rounded-xl text-left hover:border-forest hover:bg-green-50/40 transition-all text-xs active:scale-[0.99]"
-                  >
-                    <p className="font-bold text-charcoal">{farmer.name}</p>
-                    <p className="text-stone-500 mt-0.5 flex items-center gap-1">
-                      <MapPinBadge className="w-3.5 h-3.5 text-stone-400 inline flex-shrink-0" />
-                      <span>{farmer.village}</span>
-                    </p>
-                  </button>
-                ))}
-              </div>
-            </div>
           </div>
         )}
 
@@ -689,7 +577,6 @@ export default function UnifiedLogin() {
             </div>
 
             {!driverIsRegister ? (
-              /* Standard Driver Login (Mobile OR Plate + Password) */
               <form onSubmit={handleDriverSubmit} className="space-y-4">
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-wider text-charcoal mb-1">
@@ -698,14 +585,11 @@ export default function UnifiedLogin() {
                   <input
                     type="text"
                     required
-                    placeholder="e.g. 98980 11223 or GJ-06-AX-4412"
+                    placeholder="Enter mobile number or vehicle plate"
                     value={driverIdentifier}
                     onChange={(e) => setDriverIdentifier(e.target.value)}
                     className="w-full px-4 py-3 border border-stone-300 rounded-xl text-base text-charcoal bg-white focus:outline-none focus:ring-2 focus:ring-forest font-medium"
                   />
-                  <p className="text-[11px] text-stone-400 mt-1">
-                    You can enter your 10-digit mobile number or vehicle plate (e.g. GJ-06-AX-4412)
-                  </p>
                 </div>
 
                 <div>
@@ -728,28 +612,7 @@ export default function UnifiedLogin() {
                     required
                     minLength={4}
                   />
-                  <p className="text-[11px] text-stone-400 mt-1">
-                    Demo Password: <span className="font-mono font-bold text-stone-600">driver123</span>
-                  </p>
                 </div>
-
-                {/* Trip Preload helper */}
-                <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50 border border-amber-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={autoPreloadTrip}
-                    onChange={(e) => setAutoPreloadTrip(e.target.checked)}
-                    className="mt-0.5 w-4 h-4 rounded accent-forest flex-shrink-0"
-                  />
-                  <div className="text-xs">
-                    <span className="font-bold text-amber-900 block">
-                      Auto-load ready ₹1,650 pooled trip (3.0 Tonnes)
-                    </span>
-                    <span className="text-amber-700">
-                      Pushes a fresh 3-farm pickup sequence ready for unverified live OTP testing
-                    </span>
-                  </div>
-                </label>
 
                 <button
                   type="submit"
@@ -760,9 +623,7 @@ export default function UnifiedLogin() {
                 </button>
               </form>
             ) : (
-              /* Driver Registration Form with Custom Styled File Uploads & Passwords */
               <form onSubmit={handleDriverRegisterSubmit} className="space-y-4">
-                {/* 1. Personal & Auth */}
                 <div className="bg-stone-50 p-4 rounded-xl border border-stone-200 space-y-3">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-stone-700">
                     1. Driver &amp; Security Credentials
@@ -810,7 +671,6 @@ export default function UnifiedLogin() {
                   </div>
                 </div>
 
-                {/* 2. Vehicle Details */}
                 <div className="bg-stone-50 p-4 rounded-xl border border-stone-200 space-y-3">
                   <h4 className="text-xs font-bold uppercase tracking-wider text-stone-700">
                     2. Vehicle &amp; Operating Hub
@@ -864,7 +724,6 @@ export default function UnifiedLogin() {
                   </div>
                 </div>
 
-                {/* 3. Document Uploads (Custom Styled Cards) */}
                 <div className="bg-stone-50 p-4 rounded-xl border border-stone-200 space-y-3">
                   <div className="flex items-center justify-between">
                     <h4 className="text-xs font-bold uppercase tracking-wider text-stone-700">
@@ -888,7 +747,6 @@ export default function UnifiedLogin() {
                     />
                   </div>
 
-                  {/* Custom Upload Cards */}
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
                     <FileUploadCard
                       label="Vehicle RC / Fitness (Photo/PDF)"
@@ -906,10 +764,6 @@ export default function UnifiedLogin() {
                       onFileClear={() => setDriverLicenceFile(null)}
                     />
                   </div>
-
-                  <p className="text-[11px] text-stone-500 leading-tight">
-                    * Document verification is handled by the cooperative coordinator desk within 2 hours. Your dispatch cockpit demo session is activated immediately.
-                  </p>
                 </div>
 
                 <button
@@ -922,7 +776,6 @@ export default function UnifiedLogin() {
               </form>
             )}
 
-            {/* Toggle Login / Register */}
             <div className="text-center pt-2">
               <button
                 type="button"
@@ -937,37 +790,6 @@ export default function UnifiedLogin() {
                   : 'New driver? Create account (Register Vehicle)'}
               </button>
             </div>
-
-            {/* 1-Click Demo Drivers (Shown when on Login mode) */}
-            {!driverIsRegister && (
-              <div className="pt-4 border-t border-stone-100">
-                <div className="flex items-center gap-1.5 text-stone-400 mb-2.5">
-                  <SparkBadge className="w-3.5 h-3.5 text-amber-700" />
-                  <p className="text-xs font-bold uppercase tracking-wide">
-                    1-Tap Demo Driver Login:
-                  </p>
-                </div>
-                <div className="grid gap-2 grid-cols-1 sm:grid-cols-2">
-                  {DEMO_DRIVERS.map((driver) => (
-                    <button
-                      key={driver.id}
-                      type="button"
-                      onClick={() => handleDemoDriverClick(driver)}
-                      className="min-h-[48px] p-3 bg-stone-50 border border-stone-200 rounded-xl text-left hover:border-forest hover:bg-green-50/40 transition-all text-xs active:scale-[0.99]"
-                    >
-                      <p className="font-bold text-charcoal">{driver.name}</p>
-                      <p className="text-stone-600 font-medium mt-0.5 flex items-center gap-1">
-                        <TruckBadge className="w-3.5 h-3.5 text-stone-500 inline flex-shrink-0" />
-                        <span>{driver.vehicleType}</span>
-                      </p>
-                      <p className="text-stone-400 text-[11px] mt-0.5 font-mono">
-                        {driver.vehicleNo || driver.plate} &bull; {driver.mobile}
-                      </p>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
           </div>
         )}
 
@@ -986,12 +808,12 @@ export default function UnifiedLogin() {
             <form onSubmit={handleAdminSubmit} className="space-y-4">
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-charcoal mb-1">
-                  Special Admin ID
+                  Admin ID *
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="admin_anand"
+                  placeholder="Enter your Admin ID"
                   value={adminId}
                   onChange={(e) => setAdminId(e.target.value)}
                   className="w-full min-h-[48px] px-4 py-3 border border-stone-300 rounded-xl text-base text-charcoal bg-white focus:outline-none focus:ring-2 focus:ring-forest font-mono"
@@ -1000,12 +822,12 @@ export default function UnifiedLogin() {
 
               <div>
                 <label className="block text-xs font-bold uppercase tracking-wider text-charcoal mb-1">
-                  Password
+                  Password *
                 </label>
                 <PasswordInput
                   value={adminPassword}
                   onChange={(e) => setAdminPassword(e.target.value)}
-                  placeholder="biosetu123"
+                  placeholder="Enter admin password"
                   required
                   minLength={4}
                 />
@@ -1019,19 +841,6 @@ export default function UnifiedLogin() {
                 {loading ? 'Verifying Plant Authorization…' : 'Access Plant Console →'}
               </button>
             </form>
-
-            {/* Quick Demo Autofill */}
-            <div className="pt-4 border-t border-stone-100 text-center">
-              <button
-                type="button"
-                onClick={handleAdminAutofill}
-                disabled={loading}
-                className="w-full py-2.5 px-4 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 rounded-xl font-semibold text-xs transition-colors flex items-center justify-center gap-2"
-              >
-                <SparkBadge className="w-3.5 h-3.5 text-amber-800" />
-                <span>Demo Admin Autofill &amp; Instant Login (admin_anand / biosetu123)</span>
-              </button>
-            </div>
           </div>
         )}
       </div>
@@ -1089,7 +898,7 @@ export default function UnifiedLogin() {
                     inputMode="tel"
                     autoComplete="tel"
                     required
-                    placeholder="e.g. 98250 12345"
+                    placeholder="Enter registered mobile number"
                     value={forgotMobile}
                     onChange={(e) => setForgotMobile(e.target.value)}
                     className="w-full min-h-[48px] px-3.5 py-2.5 border border-stone-300 rounded-xl text-base focus:outline-none focus:ring-2 focus:ring-forest"
@@ -1121,19 +930,6 @@ export default function UnifiedLogin() {
             {/* STEP 2: VERIFY OTP & ENTER NEW PASSWORD */}
             {forgotStep === 2 && (
               <form onSubmit={handleForgotConfirm} className="space-y-3.5">
-                <div className="bg-amber-50 p-2.5 rounded-xl border border-amber-200 flex items-center justify-between flex-wrap gap-2">
-                  <span className="text-xs text-amber-900 font-medium">
-                    Demo OTP Hint:
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setForgotOtp('1234')}
-                    className="min-h-[36px] text-xs font-bold text-amber-900 bg-amber-200/80 hover:bg-amber-200 px-3 py-1 rounded-lg transition-colors"
-                  >
-                    Tap to fill 1234
-                  </button>
-                </div>
-
                 <div>
                   <label className="block text-xs font-bold text-stone-700 mb-1">
                     4-Digit Verification OTP

@@ -80,19 +80,12 @@ function MapViewCenter({ targetCoord }) {
   return null;
 }
 
-// ----- Tile layers (OSM + ISRO Bhuvan / ESRI fallback) -----------------
+// ----- Single Map Layer: ISRO Bhuvan Satellite -------------------------
 
-const LAYERS = {
-  street: {
-    label: 'Street Map',
-    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
-    attribution: '&copy; OpenStreetMap contributors',
-  },
-  satellite: {
-    label: 'ISRO Bhuvan Satellite',
-    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
-    attribution: '&copy; ISRO Bhuvan / ESRI World Imagery',
-  },
+const ISRO_BHUVAN_LAYER = {
+  label: 'ISRO Bhuvan Satellite',
+  url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+  attribution: '&copy; ISRO Bhuvan / ESRI World Imagery',
 };
 
 // ----- Component -------------------------------------------------------
@@ -100,7 +93,6 @@ const LAYERS = {
 export default function RouteMapView() {
   const { farms, currentTrip, activeTrucks, selectedTruckId } = useAppState();
   const dispatch = useAppDispatch();
-  const [layerKey, setLayerKey] = useState('street');
   const [mapCenterTarget, setMapCenterTarget] = useState(null);
 
   const displayFarms = currentTrip ? currentTrip.farms : farms;
@@ -115,7 +107,6 @@ export default function RouteMapView() {
   }, [displayFarms]);
 
   const defaultCenter = [22.49, 72.93];
-  const layer = LAYERS[layerKey];
 
   const handleSelectTruck = (truck) => {
     dispatch({ type: 'SET_SELECTED_TRUCK', payload: truck.id });
@@ -142,25 +133,12 @@ export default function RouteMapView() {
             </p>
           </div>
 
-          {/* Layer toggle */}
-          <div className="flex border border-stone-300 rounded-lg overflow-hidden text-xs font-medium">
-            {Object.entries(LAYERS).map(([key, l]) => (
-              <button
-                key={key}
-                onClick={() => setLayerKey(key)}
-                className={`px-3 py-1.5 transition-colors whitespace-nowrap ${
-                  layerKey === key
-                    ? 'bg-forest text-white'
-                    : 'bg-white text-stone-600 hover:bg-stone-50'
-                }`}
-              >
-                {l.label}
-              </button>
-            ))}
-          </div>
+          <span className="px-3 py-1.5 rounded-lg bg-forest text-white text-xs font-medium">
+            {ISRO_BHUVAN_LAYER.label}
+          </span>
         </div>
 
-        {/* Leaflet Map with Truck DivIcons */}
+        {/* Map with ISRO Bhuvan Satellite Layer */}
         <div className="h-64 sm:h-80 md:h-96 relative max-w-full">
           <MapContainer
             center={defaultCenter}
@@ -171,9 +149,8 @@ export default function RouteMapView() {
             <MapViewCenter targetCoord={mapCenterTarget} />
 
             <TileLayer
-              key={layerKey}
-              url={layer.url}
-              attribution={layer.attribution}
+              url={ISRO_BHUVAN_LAYER.url}
+              attribution={ISRO_BHUVAN_LAYER.attribution}
             />
 
             {/* Farm markers */}
@@ -209,7 +186,7 @@ export default function RouteMapView() {
                   <div className="mt-1 text-stone-700">
                     <div>{PLANT_LOCATION.village}</div>
                     <div className="text-[11px] text-stone-500 mt-1">
-                      Biogas Processing & Bio-Slurry Enrichment Facility
+                      Biogas Processing &amp; Bio-Slurry Enrichment Facility
                     </div>
                   </div>
                 </div>
@@ -308,7 +285,7 @@ export default function RouteMapView() {
         )}
       </div>
 
-      {/* ACTIVE TRUCK TELEMETRY CARDS (Clickable Fleet Overview) */}
+      {/* ACTIVE TRUCK TELEMETRY CARDS */}
       <div className="bg-white rounded-xl border border-stone-200 p-4 shadow-sm">
         <div className="flex items-center justify-between mb-3">
           <h3 className="text-sm font-bold uppercase tracking-wider text-stone-700 flex items-center gap-2">

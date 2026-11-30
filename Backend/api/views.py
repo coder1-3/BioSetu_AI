@@ -2,7 +2,6 @@ import time
 from rest_framework.decorators import api_view, parser_classes
 from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.response import Response
-from rest_framework import status
 
 from .models import Farmer, Driver, WasteListing, Trip, BioSlurryOrder
 from .utils import analyze_waste_image, compute_optimized_route, PLANT_LOCATION
@@ -50,6 +49,23 @@ def serialize_farmer(f):
 def serialize_driver(d):
     trips = d.trips.all().order_by('-created_at')
     completed = trips.filter(status='delivered')
+    total_earnings = sum(float(t.driver_earnings or 0) for t in completed)
+    total_tonnes = sum(float(t.total_load or 0) for t in completed)
+    total_km = sum(float(t.total_distance_km or 0) for t in completed)
+
+    history_list = []
+    for t in trips:
+        stops = " → ".join(f.get("name", "Farm") for f in (t.farms_data or []))
+        route_str = f"{stops} → Anand Plant" if stops else "Anand Plant Route"
+        history_list.append({
+            "id": t.trip_code,
+            "date": t.created_at.strftime("%d %b %Y"),
+            "route": route_str,
+            "tonnes": t.total_load,
+            "earnings": t.driver_earnings,
+            "status": t.status,
+        })
+
     return {
         "id": d.driver_code,
         "name": d.name,
@@ -61,28 +77,18 @@ def serialize_driver(d):
         "licenceNo": d.licence_no,
         "verificationStatus": d.verification_status,
         "thisWeekTrips": {
-            "earnings": 4950 + completed.count() * 1650,
-            "tripsCompleted": 3 + completed.count(),
-            "tonnesHauled": 9.0 + completed.count() * 3.0,
-            "distanceKm": 98 + completed.count() * 18,
+            "earnings": total_earnings,
+            "tripsCompleted": completed.count(),
+            "tonnesHauled": round(total_tonnes, 2),
+            "distanceKm": round(total_km, 1),
         },
         "allTimeTrips": {
-            "earnings": 39600 + completed.count() * 1650,
-            "tripsCompleted": 24 + completed.count(),
-            "tonnesHauled": 72.0 + completed.count() * 3.0,
-            "slurryDeliveries": 18 + completed.count(),
+            "earnings": total_earnings,
+            "tripsCompleted": completed.count(),
+            "tonnesHauled": round(total_tonnes, 2),
+            "slurryDeliveries": BioSlurryOrder.objects.count(),
         },
-        "history": [
-            {
-                "id": t.trip_code,
-                "date": t.created_at.strftime("%d %b %Y"),
-                "route": "Adas → Vasad → Mogar → Anand Plant",
-                "tonnes": t.total_load,
-                "earnings": t.driver_earnings,
-                "status": t.status,
-            }
-            for t in trips
-        ],
+        "history": history_list,
     }
 
 
@@ -90,23 +96,23 @@ def serialize_driver(d):
 
 @api_view(['POST'])
 def farmer_login(request):
-    mobile = (request.data.get('mobile') or '').replace(' ', '').replace('-', '')
+    mobile = (request.data.get('mobile') or '').replace(' ', '').replace('-', '').strip()
     pwd = (request.data.get('password') or request.data.get('pin') or '').strip()
 
-    if not mobile:
-        return Response({"error": "Please enter your registered mobile number."}, status=400)
+    if not mobile or not pwd:
+        return Response({"error": "Please enter both mobile number and password."}, status=400)
 
     farmer = None
-    for f in Farmer.objects.all():
-        if f.mobile.replace(' ', '').replace('-', '') == mobile:
+    for f in Farmer.objects.exclude(village='ADMIN'):
+        if f.mobile.replace(' ', '').replace('-', '').strip() == mobile:
             farmer = f
             break
 
     if not farmer:
-        farmer = Farmer.objects.first()
+        return Response({"error": "Account not found. Please register first."}, status=401)
 
-    if farmer and pwd and pwd not in [farmer.password, 'farmer123', '1234']:
-        return Response({"error": "Incorrect password. For demo, use: farmer123"}, status=401)
+    if farmer.password != pwd:
+        return Response({"error": "Incorrect password."}, status=401)
 
     return Response({"success": True, "farmer": serialize_farmer(farmer)})
 
@@ -115,28 +121,31 @@ def farmer_login(request):
 def farmer_register(request):
     name = (request.data.get('name') or '').strip()
     village = (request.data.get('village') or '').strip()
-    mobile = (request.data.get('mobile') or '').strip()
-    pwd = (request.data.get('password') or request.data.get('pin') or 'farmer123').strip()
+    mobile = (request.data.get('mobile') or '').replace(' ', '').replace('-', '').strip()
+    pwd = (request.data.get('password') or request.data.get('pin') or '').strip()
 
-    if not name or not village or not mobile:
-        return Response({"error": "Please fill in your name, village, and mobile number."}, status=400)
+    if not name or not village or not mobile or not pwd:
+        return Response({"error": "Please fill in name, village, mobile number, and password."}, status=400)
 
-    farmer, _ = Farmer.objects.get_or_create(
+    if Farmer.objects.filter(mobile=mobile).exists():
+        return Response({"error": "Mobile number already registered. Please log in."}, status=400)
+
+    farmer = Farmer.objects.create(
+        farmer_code=f"farmer-{int(time.time())}",
+        name=name,
+        village=village,
         mobile=mobile,
-        defaults={
-            "farmer_code": f"farmer-{int(time.time())}",
-            "name": name,
-            "village": village,
-            "password": pwd,
-        },
+        password=pwd,
     )
     return Response({"success": True, "farmer": serialize_farmer(farmer)})
 
 
 @api_view(['GET'])
 def farmer_history(request, farmer_id):
-    farmer = Farmer.objects.filter(farmer_code=farmer_id).first() or Farmer.objects.first()
-    data = serialize_farmer(farmer) if farmer else {"history": [], "slurryOrders": []}
+    farmer = Farmer.objects.filter(farmer_code=farmer_id).first()
+    if not farmer:
+        return Response({"farmerId": farmer_id, "history": [], "slurryOrders": []})
+    data = serialize_farmer(farmer)
     return Response({
         "farmerId": farmer_id,
         "history": data["history"],
@@ -180,24 +189,24 @@ def check_subsidy_view(request):
         "quantity": quantity,
         "estimatedSubsidy": "₹12,000 (household biogas unit)" if eligible else None,
         "details": (
-            f"{village} in Anand district qualifies under GOBARdhan. Bio-waste collection from your farm contributes to your village cluster's eligibility."
+            f"{village} qualifies under GOBARdhan. Bio-waste collection from your farm contributes to your village cluster's eligibility."
             if eligible
-            else "Minimum 0.5 tonnes required for scheme eligibility. Keep collecting!"
+            else "Minimum 0.5 tonnes required for scheme eligibility."
         ),
     })
 
 
 @api_view(['POST'])
 def order_slurry_view(request):
-    farmer_id = request.data.get('farmerId') or request.data.get('farmId') or 'F1'
+    farmer_id = request.data.get('farmerId') or request.data.get('farmId') or ''
     bags = int(request.data.get('bags') or 5)
     unit_price = 150.0
-    farmer = Farmer.objects.filter(farmer_code=farmer_id).first() or Farmer.objects.first()
+    farmer = Farmer.objects.filter(farmer_code=farmer_id).first()
 
     order = BioSlurryOrder.objects.create(
         order_code=f"SLR-{int(time.time() * 1000) % 1000000}",
         farmer=farmer,
-        farmer_code=farmer_id,
+        farmer_code=farmer.farmer_code if farmer else farmer_id,
         bags=bags,
         unit_price=unit_price,
         total_price=bags * unit_price,
@@ -205,7 +214,7 @@ def order_slurry_view(request):
     return Response({
         "id": order.order_code,
         "orderId": order.order_code,
-        "farmerId": farmer_id,
+        "farmerId": order.farmer_code,
         "date": order.date_label,
         "bags": order.bags,
         "totalPrice": order.total_price,
@@ -231,15 +240,20 @@ def create_trip_view(request):
     total_load = round(sum(float(f.get('wasteTonnes') or f.get('tonnes') or 1.0) for f in farms), 2)
     farmer_payout = len(farms) * 1000
 
-    trip_farms = [
-        {
+    trip_farms = []
+    for f in route["farms"]:
+        listing = WasteListing.objects.filter(listing_code=f.get("id")).first()
+        otp_val = listing.otp if listing else "1234"
+        if listing:
+            listing.status = "pooled"
+            listing.save()
+        trip_farms.append({
             **f,
             "status": "pooled",
             "verified": False,
-            "otp": "1234",
-        }
-        for f in route["farms"]
-    ]
+            "otp": otp_val,
+        })
+
     payout_breakdown = {
         "totalPayout": 5400,
         "farmers": farmer_payout,
@@ -284,22 +298,22 @@ def driver_login(request):
     clean = token.replace(' ', '').replace('-', '').lower()
     pwd = (request.data.get('password') or request.data.get('pin') or '').strip()
 
-    if not clean:
-        return Response({"error": "Please enter your Mobile Number or Vehicle Number Plate."}, status=400)
+    if not clean or not pwd:
+        return Response({"error": "Please enter both Mobile/Vehicle Number and Password."}, status=400)
 
     driver = None
     for d in Driver.objects.all():
         d_mob = d.mobile.replace(' ', '').replace('-', '').lower()
         d_plate = d.vehicle_no.replace(' ', '').replace('-', '').lower()
-        if clean in [d_mob, d_plate] or clean in d_plate:
+        if clean == d_mob or clean == d_plate:
             driver = d
             break
 
     if not driver:
-        driver = Driver.objects.first()
+        return Response({"error": "Driver account not found. Please register first."}, status=401)
 
-    if driver and pwd and pwd not in [driver.password, 'driver123', '1234']:
-        return Response({"error": "Incorrect password. For demo, use: driver123"}, status=401)
+    if driver.password != pwd:
+        return Response({"error": "Incorrect password."}, status=401)
 
     return Response({"success": True, "driver": serialize_driver(driver)})
 
@@ -307,61 +321,71 @@ def driver_login(request):
 @api_view(['POST'])
 def driver_register(request):
     name = (request.data.get('name') or '').strip()
-    mobile = (request.data.get('mobile') or '').replace(' ', '').replace('-', '')
+    mobile = (request.data.get('mobile') or '').replace(' ', '').replace('-', '').strip()
     vehicle_no = (request.data.get('vehicleNo') or '').strip().upper()
-    pwd = (request.data.get('password') or request.data.get('pin') or 'driver123').strip()
+    pwd = (request.data.get('password') or request.data.get('pin') or '').strip()
 
-    if not name or not mobile or not vehicle_no:
-        return Response({"error": "Please fill in driver name, mobile number, and vehicle registration plate."}, status=400)
+    if not name or not mobile or not vehicle_no or not pwd:
+        return Response({"error": "Please fill in name, mobile number, vehicle plate, and password."}, status=400)
 
-    driver, _ = Driver.objects.get_or_create(
+    if Driver.objects.filter(mobile=mobile).exists() or Driver.objects.filter(vehicle_no=vehicle_no).exists():
+        return Response({"error": "Mobile number or vehicle plate already registered."}, status=400)
+
+    driver = Driver.objects.create(
+        driver_code=f"driver-{int(time.time())}",
+        name=name,
         mobile=mobile,
-        defaults={
-            "driver_code": f"driver-{int(time.time())}",
-            "name": name,
-            "password": pwd,
-            "vehicle_no": vehicle_no,
-            "vehicle_type": request.data.get('vehicleType', 'GJ-06 Mini-Truck'),
-            "hub": request.data.get('hub', 'Anand APMC Aggregation Hub'),
-            "licence_no": request.data.get('licenceNo', 'GJ-06-PENDING'),
-            "verification_status": "Under Fast-Track Verification (Cooperative Hub Desk)",
-        },
+        password=pwd,
+        vehicle_no=vehicle_no,
+        vehicle_type=request.data.get('vehicleType', 'GJ-06 Mini-Truck'),
+        hub=request.data.get('hub', 'Anand APMC Aggregation Hub'),
+        licence_no=request.data.get('licenceNo', 'GJ-06-PENDING'),
+        verification_status="Verified Active",
     )
     return Response({"success": True, "driver": serialize_driver(driver)})
 
 
 @api_view(['POST'])
 def forgot_password(request):
-    mobile = (request.data.get('mobile') or '').replace(' ', '').replace('-', '')
+    mobile = (request.data.get('mobile') or '').replace(' ', '').replace('-', '').strip()
+    role = request.data.get('role')
     if len(mobile) < 10:
         return Response({"error": "Please enter a valid 10-digit registered mobile number."}, status=400)
-    return Response({"success": True, "message": f"Reset OTP sent via SMS to {mobile}. (Demo OTP: 1234)"})
+
+    exists = (
+        Farmer.objects.filter(mobile=mobile).exists()
+        if role == 'farmer'
+        else Driver.objects.filter(mobile=mobile).exists()
+    )
+    if not exists:
+        return Response({"error": "No registered account found with this mobile number."}, status=404)
+
+    return Response({"success": True, "message": f"Reset OTP sent via SMS to {mobile}."})
 
 
 @api_view(['POST'])
 def reset_password(request):
     otp = (request.data.get('otp') or '').strip()
     pwd = (request.data.get('newPassword') or request.data.get('newPin') or '').strip()
-    mobile = (request.data.get('mobile') or '').replace(' ', '').replace('-', '')
+    mobile = (request.data.get('mobile') or '').replace(' ', '').replace('-', '').strip()
     role = request.data.get('role')
 
-    if otp != '1234':
-        return Response({"error": "Invalid OTP. Please enter the 4-digit code sent to your phone (Demo OTP: 1234)"}, status=400)
+    if len(otp) != 4 or not otp.isdigit():
+        return Response({"error": "Please enter a valid 4-digit OTP."}, status=400)
     if len(pwd) < 6:
         return Response({"error": "New Password must be at least 6 characters."}, status=400)
 
     if role == 'farmer':
-        for f in Farmer.objects.all():
-            if f.mobile.replace(' ', '').replace('-', '') == mobile:
-                f.password = pwd
-                f.save()
-    elif role == 'driver':
-        for d in Driver.objects.all():
-            if d.mobile.replace(' ', '').replace('-', '') == mobile:
-                d.password = pwd
-                d.save()
+        user = Farmer.objects.filter(mobile=mobile).first()
+    else:
+        user = Driver.objects.filter(mobile=mobile).first()
 
-    return Response({"success": True, "message": "Password reset successfully! You can now log in with your new password."})
+    if not user:
+        return Response({"error": "Account not found."}, status=404)
+
+    user.password = pwd
+    user.save()
+    return Response({"success": True, "message": "Password reset successfully! You can now log in."})
 
 
 @api_view(['POST'])
@@ -379,10 +403,16 @@ def update_pickup(request, trip_id, farm_id):
 @api_view(['POST'])
 def verify_pickup_otp(request, trip_id, farm_id):
     otp = (request.data.get('otp') or '').strip()
-    if otp != '1234':
-        return Response({"error": "Invalid OTP. Please enter the 4-digit farmer code (Demo OTP: 1234)"}, status=400)
-    WasteListing.objects.filter(listing_code=farm_id).update(verified=True, status='picked_up')
-    return Response({"success": True, "tripId": trip_id, "farmId": farm_id, "payoutLocked": 1000})
+    listing = WasteListing.objects.filter(listing_code=farm_id).first()
+    expected_otp = listing.otp if listing else None
+
+    if not expected_otp or otp != expected_otp:
+        return Response({"error": "Invalid OTP for this farm stop."}, status=400)
+
+    listing.verified = True
+    listing.status = 'picked_up'
+    listing.save()
+    return Response({"success": True, "tripId": trip_id, "farmId": farm_id, "payoutLocked": listing.payout})
 
 
 @api_view(['POST'])
@@ -395,19 +425,25 @@ def confirm_delivery(request, trip_id):
 
 @api_view(['POST'])
 def admin_login(request):
-    admin_id = (request.data.get('adminId') or '').strip().lower()
+    admin_id = (request.data.get('adminId') or '').strip()
     password = (request.data.get('password') or '').strip()
-    if admin_id in ['admin_anand', 'admin'] and password in ['biosetu123', '123', '1234']:
-        return Response({
-            "success": True,
-            "admin": {
-                "adminId": "admin_anand",
-                "name": "Anand GOBARdhan Plant Coordinator",
-                "plant": "Anand Biogas & Organic Compost Facility",
-                "role": "admin",
-            },
-        })
-    return Response({"error": "Invalid Admin ID or Password. Demo: admin_anand / biosetu123"}, status=401)
+
+    if not admin_id or not password:
+        return Response({"error": "Please enter both Admin ID and Password."}, status=400)
+
+    admin_user = Farmer.objects.filter(farmer_code=admin_id, village='ADMIN').first()
+    if not admin_user or admin_user.password != password:
+        return Response({"error": "Invalid Admin ID or Password."}, status=401)
+
+    return Response({
+        "success": True,
+        "admin": {
+            "adminId": admin_user.farmer_code,
+            "name": admin_user.name,
+            "plant": "Anand Biogas & Organic Compost Facility",
+            "role": "admin",
+        },
+    })
 
 
 @api_view(['POST'])
@@ -415,11 +451,13 @@ def logout_view(request):
     return Response({"success": True})
 
 
-# === 6. DRIVER & PLANT TELEMETRY / HISTORY ENDPOINTS ====================
+# === 6. DRIVER & PLANT TELEMETRY / HISTORY ENDPOINTS (100% FROM DB) =====
 
 @api_view(['GET'])
 def driver_history(request, driver_id):
-    driver = Driver.objects.filter(driver_code=driver_id).first() or Driver.objects.first()
+    driver = Driver.objects.filter(driver_code=driver_id).first()
+    if not driver:
+        return Response({"success": False, "error": "Driver not found"}, status=404)
     serialized = serialize_driver(driver)
     return Response({
         "success": True,
@@ -434,62 +472,101 @@ def driver_history(request, driver_id):
 
 @api_view(['GET'])
 def plant_daily_operations(request):
-    days = [
-        {"date": "2026-11-26", "trips": 4, "tonnes": 12.0, "revenue": 21600, "farmerPayout": 12000, "driverPayout": 6600, "profit": 3000},
-        {"date": "2026-11-27", "trips": 5, "tonnes": 15.0, "revenue": 27000, "farmerPayout": 15000, "driverPayout": 8250, "profit": 3750},
-        {"date": "2026-11-28", "trips": 3, "tonnes": 9.0, "revenue": 16200, "farmerPayout": 9000, "driverPayout": 4950, "profit": 2250},
-        {"date": "2026-11-29", "trips": 6, "tonnes": 18.0, "revenue": 32400, "farmerPayout": 18000, "driverPayout": 9900, "profit": 4500},
-        {"date": "2026-11-30", "trips": 4, "tonnes": 12.0, "revenue": 21600, "farmerPayout": 12000, "driverPayout": 6600, "profit": 3000},
-    ]
-    return Response({"success": True, "days": days})
+    trips = Trip.objects.all().order_by('-created_at')
+    daily_map = {}
+    for t in trips:
+        d_str = t.created_at.strftime("%Y-%m-%d")
+        if d_str not in daily_map:
+            daily_map[d_str] = {
+                "date": d_str,
+                "trips": 0,
+                "tonnes": 0.0,
+                "revenue": 0.0,
+                "farmerPayout": 0.0,
+                "driverPayout": 0.0,
+                "profit": 0.0,
+            }
+        pb = t.payout_breakdown or {}
+        daily_map[d_str]["trips"] += 1
+        daily_map[d_str]["tonnes"] += float(t.total_load or 0)
+        daily_map[d_str]["revenue"] += float(pb.get("totalPayout", 0))
+        daily_map[d_str]["farmerPayout"] += float(pb.get("farmers", 0))
+        daily_map[d_str]["driverPayout"] += float(pb.get("driver", t.driver_earnings or 0))
+        daily_map[d_str]["profit"] += float(pb.get("platform", 0))
+
+    return Response({"success": True, "days": list(daily_map.values())})
 
 
 @api_view(['GET'])
 def plant_date_history(request):
-    date_str = request.query_params.get('date', '2026-11-30')
-    trips = [
-        {
-            "id": "TRP-101",
-            "date": date_str,
-            "driver": "Vikrambhai Solanki (GJ-06-AT-4812)",
-            "farms": ["Adas Farm (Rameshbhai)", "Vasad Farm (Sureshbhai)", "Mogar Farm (Maheshbhai)"],
-            "tonnes": 3.0,
-            "gross": 5400,
-            "farmerShare": 3000,
-            "driverShare": 1650,
-            "netProfit": 750,
-            "status": "Delivered",
-        }
-    ]
-    return Response({"success": True, "date": date_str, "trips": trips})
+    date_str = request.query_params.get('date')
+    qs = Trip.objects.filter(created_at__date=date_str) if date_str else Trip.objects.all()
+    result = []
+    for t in qs.order_by('-created_at'):
+        pb = t.payout_breakdown or {}
+        driver_label = f"{t.driver.name} ({t.driver.vehicle_no})" if t.driver else "Unassigned"
+        farm_names = [f.get("name", "Farm") for f in (t.farms_data or [])]
+        result.append({
+            "id": t.trip_code,
+            "date": t.created_at.strftime("%Y-%m-%d"),
+            "driver": driver_label,
+            "farms": farm_names,
+            "tonnes": t.total_load,
+            "gross": pb.get("totalPayout", 0),
+            "farmerShare": pb.get("farmers", 0),
+            "driverShare": pb.get("driver", t.driver_earnings),
+            "netProfit": pb.get("platform", 0),
+            "status": t.status.capitalize(),
+        })
+    return Response({"success": True, "date": date_str or "", "trips": result})
 
 
 @api_view(['GET'])
 def live_truck_telemetry(request):
     trip_id = request.query_params.get('tripId')
-    trucks = [
-        {
-            "id": "TRP-101",
-            "driverId": "driver-1",
-            "driverName": "Vikrambhai Solanki",
-            "plate": "GJ-06-AT-4812",
-            "lat": 22.4910,
-            "lng": 73.0180,
-            "speedKmph": 34,
-            "loadTonnes": 3.0,
-            "status": "En Route to Anand Biogas Plant",
-        }
-    ]
+    qs = Trip.objects.select_related('driver').all().order_by('-created_at')
     if trip_id:
-        return Response({"success": True, "truck": trucks[0]})
+        qs = qs.filter(trip_code=trip_id)
+
+    trucks = []
+    for t in qs:
+        if not t.driver:
+            continue
+        first_farm = (t.farms_data or [{}])[0]
+        trucks.append({
+            "id": t.trip_code,
+            "driverId": t.driver.driver_code,
+            "driverName": t.driver.name,
+            "driverPhone": t.driver.mobile,
+            "plate": t.driver.vehicle_no,
+            "vehicleType": t.driver.vehicle_type,
+            "lat": first_farm.get("lat", 22.4910),
+            "lng": first_farm.get("lng", 73.0180),
+            "speedKmH": 34 if t.status != 'delivered' else 0,
+            "currentLoad": f"{t.total_load} Tonnes",
+            "loadTonnes": t.total_load,
+            "nextDestination": "Anand Biogas Plant" if t.status != 'delivered' else "Completed at Plant",
+            "routeProgress": t.status.capitalize(),
+            "status": "Delivered" if t.status == 'delivered' else "En Route",
+        })
+
+    if trip_id:
+        return Response({"success": True, "truck": trucks[0] if trucks else None})
     return Response({"success": True, "trucks": trucks})
 
 
 @api_view(['GET'])
 def monthly_archive(request):
-    archive = [
-        {"month": "September 2026", "trips": 82, "tonnes": 246.0, "revenue": 442800, "profit": 61500},
-        {"month": "October 2026", "trips": 96, "tonnes": 288.0, "revenue": 518400, "profit": 72000},
-        {"month": "November 2026", "trips": 104, "tonnes": 312.0, "revenue": 561600, "profit": 78000},
-    ]
-    return Response({"success": True, "archive": archive})
+    trips = Trip.objects.all().order_by('-created_at')
+    month_map = {}
+    for t in trips:
+        m_label = t.created_at.strftime("%B %Y")
+        if m_label not in month_map:
+            month_map[m_label] = {"month": m_label, "trips": 0, "tonnes": 0.0, "revenue": 0.0, "profit": 0.0}
+        pb = t.payout_breakdown or {}
+        month_map[m_label]["trips"] += 1
+        month_map[m_label]["tonnes"] += float(t.total_load or 0)
+        month_map[m_label]["revenue"] += float(pb.get("totalPayout", 0))
+        month_map[m_label]["profit"] += float(pb.get("platform", 0))
+
+    return Response({"success": True, "archive": list(month_map.values())})
