@@ -159,7 +159,39 @@ def farmer_history(request, farmer_id):
 @parser_classes([MultiPartParser, FormParser, JSONParser])
 def estimate_waste_view(request):
     image_file = request.FILES.get('image') or request.FILES.get('photo')
-    result = analyze_waste_image(image_file)
+    image_b64 = request.data.get('image_b64')
+    source_mode = request.data.get('source_mode', 'upload')
+    if source_mode not in ('live_camera', 'upload'):
+        source_mode = 'upload'
+
+    try:
+        camera_distance_m = float(request.data.get('camera_distance_m', 2.5))
+    except (TypeError, ValueError):
+        camera_distance_m = 2.5
+
+    manual_tonnes_raw = request.data.get('manual_tonnes')
+    manual_tonnes = None
+    if manual_tonnes_raw not in (None, ''):
+        try:
+            manual_tonnes = float(manual_tonnes_raw)
+        except (TypeError, ValueError):
+            manual_tonnes = None
+
+    include_annotated_raw = request.data.get('include_annotated', True)
+    include_annotated = (
+        include_annotated_raw
+        if isinstance(include_annotated_raw, bool)
+        else str(include_annotated_raw).lower() != 'false'
+    )
+
+    result = analyze_waste_image(
+        image_file,
+        image_b64=image_b64,
+        source_mode=source_mode,
+        camera_distance_m=camera_distance_m,
+        manual_tonnes=manual_tonnes,
+        include_annotated=include_annotated,
+    )
     return Response(result)
 
 

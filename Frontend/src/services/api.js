@@ -44,18 +44,35 @@ export async function getFarmerHistory(farmerId) {
 
 // === 2. FARMER OPERATIONS ENDPOINTS =====================================
 
-export async function estimateWaste(imageFile) {
-  const formData = new FormData();
-  if (imageFile) {
-    formData.append('image', imageFile);
+export async function estimateWaste(imageOrPayload, options = {}) {
+  const isFile = typeof File !== 'undefined' && imageOrPayload instanceof File;
+
+  if (!isFile && imageOrPayload && typeof imageOrPayload === 'object') {
+    return apiRequest('/estimate-waste', {
+      method: 'POST',
+      body: JSON.stringify(imageOrPayload),
+    });
   }
+
+  const formData = new FormData();
+  if (imageOrPayload) {
+    formData.append('image', imageOrPayload);
+  }
+  if (options.camera_distance_m !== undefined) {
+    formData.append('camera_distance_m', String(options.camera_distance_m));
+  }
+  if (options.manual_tonnes !== undefined && options.manual_tonnes !== null) {
+    formData.append('manual_tonnes', String(options.manual_tonnes));
+  }
+  formData.append('source_mode', options.source_mode || 'upload');
+
   const data = await apiRequest('/estimate-waste', {
     method: 'POST',
     body: formData,
   });
   return {
     ...data,
-    imagePreview: imageFile ? URL.createObjectURL(imageFile) : data.imagePreview || null,
+    imagePreview: isFile ? URL.createObjectURL(imageOrPayload) : data.imagePreview || null,
   };
 }
 

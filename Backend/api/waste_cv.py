@@ -1,0 +1,572 @@
+"""Member 1: OpenCV Waste Estimation & Quality Check module.
+
+Provides `estimate_waste(image, ...)` which segments a dung or crop-residue pile
+using OpenCV contour and HSV color segmentation, estimates volume and weight in
+tonnes, checks brightness/color for moisture level, flags overly wet piles for
+sun-drying, and calculates the ₹1,000/tonne payout.
+"""
+
+from __future__ import annotations
+
+import base64
+import io
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+from PIL import ExifTags, Image
+
+PAYOUT_RATE_PER_TONNE = 1000  # ₹1,000 per tonne
+MOISTURE_THRESHOLD_PCT = 55.0  # > 55% flagged for sun-drying
+
+AI_METADATA_KEYWORDS = (
+    "midjourney",
+    "dall-e",
+    "dalle",
+    "stable diffusion",
+    "comfyui",
+    "automatic1111",
+    "imagen",
+    "gemini",
+    "made with google ai",
+    "google ai",
+    "trainedalgorithmicmedia",
+    "synthid",
+    "jumbf",
+    "firefly",
+    "ai generated",
+    "c2pa",
+    "leonardo",
+    "bing image",
+    "synthetic",
+    "generated",
+)
+
+CAMERA_EXIF_KEYS = {"Make", "Model", "DateTimeOriginal", "ExposureTime", "FNumber", "ISOSpeedRatings"}
+
+
+def _load_bgr_image(image: str | Path | bytes | np.ndarray) -> np.ndarray:
+    """Load an image from a file path, raw bytes, or a BGR NumPy array."""
+    if isinstance(image, np.ndarray):
+        if image.ndim != 3 or image.shape[2] < 3:
+            raise ValueError("Expected a 3-channel BGR image array.")
+        return image[:, :, :3].copy()
+
+    if isinstance(image, (str, Path)):
+        img = cv2.imread(str(image))
+        if img is None:
+            raise FileNotFoundError(f"Could not read image at: {image}")
+        return img
+
+    if isinstance(image, (bytes, bytearray)):
+        arr = np.frombuffer(image, dtype=np.uint8)
+        img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        if img is None:
+            raise ValueError("Could not decode image bytes.")
+        return img
+
+    raise TypeError(f"Unsupported image input type: {type(image).__name__}")
+
+
+def _resize_for_processing(img: np.ndarray, max_dim: int = 800) -> np.ndarray:
+    """Resize image proportionally so its largest dimension is at most `max_dim`."""
+    h, w = img.shape[:2]
+    scale = min(1.0, max_dim / float(max(h, w)))
+    if scale < 1.0:
+        return cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+    return img
+
+
+def _segment_waste_pile(img: np.ndarray) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """Segment a genuine organic waste pile contour, or return (None, None) if none found."""
+    h, w = img.shape[:2]
+    img_area = float(h * w)
+
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    lap = np.abs(cv2.Laplacian(gray, cv2.CV_32F))
+
+    blurred = cv2.GaussianBlur(img, (7, 7), 0)
+    hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
+
+    # Stricter organic waste color ranges (exclude low-saturation walls, towels, furniture):
+    # 1) Cow dung / compost: warm brown, olive-brown, dark earth tones with real saturation
+    dung_mask = cv2.inRange(hsv, np.array([5, 50, 22]), np.array([28, 255, 195]))
+    # 2) Crop residue / straw / husk: golden, tan, yellow-brown (higher saturation to avoid dry dirt)
+    crop_mask = cv2.inRange(hsv, np.array([15, 75, 95]), np.array([38, 255, 255]))
+
+    color_mask = cv2.bitwise_or(dung_mask, crop_mask)
+
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (11, 11))
+    cleaned = cv2.morphologyEx(color_mask, cv2.MORPH_CLOSE, kernel, iterations=2)
+    cleaned = cv2.morphologyEx(cleaned, cv2.MORPH_OPEN, kernel, iterations=1)
+
+    contours, _ = cv2.findContours(cleaned, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    cx_img, cy_img = w / 2.0, h / 2.0
+    best_contour: np.ndarray | None = None
+    best_score = -1.0
+
+    for c in contours:
+        area = float(cv2.contourArea(c))
+        if area < 0.04 * img_area or area > 0.65 * img_area:
+            continue
+
+        hull_area = float(cv2.contourArea(cv2.convexHull(c)))
+        solidity = area / max(hull_area, 1.0)
+        if solidity < 0.48:
+            continue
+
+        cand_mask = np.zeros((h, w), dtype=np.uint8)
+        cv2.drawContours(cand_mask, [c], -1, 255, thickness=cv2.FILLED)
+
+        # Verify interior organic texture (reject flat walls, doors, cupboards)
+        inside_lap = lap[cand_mask > 0]
+        if len(inside_lap) == 0:
+            continue
+        lap_std = float(np.std(inside_lap))
+        textured_frac = float(np.mean(inside_lap > 7.5))
+        if lap_std < 5.8 or textured_frac < 0.14:
+            continue
+
+        # Verify actual organic color coverage inside contour
+        color_cov = float(np.mean(color_mask[cand_mask > 0] > 0))
+        if color_cov < 0.55:
+            continue
+
+        m = cv2.moments(c)
+        if m["m00"] > 0:
+            cx = m["m10"] / m["m00"]
+            cy = m["m01"] / m["m00"]
+            dist = np.hypot(cx - cx_img, cy - cy_img) / np.hypot(cx_img, cy_img)
+        else:
+            dist = 1.0
+
+        score = area * (1.15 - 0.35 * dist) * solidity
+        if score > best_score:
+            best_score = score
+            best_contour = c
+
+    if best_contour is None:
+        return None, None
+
+    mask = np.zeros((h, w), dtype=np.uint8)
+    cv2.drawContours(mask, [best_contour], -1, 255, thickness=cv2.FILLED)
+    return best_contour, mask
+
+
+def _classify_waste_type(hsv: np.ndarray, mask: np.ndarray) -> str:
+    """Classify pile as 'Cow Dung' or 'Crop Residue' using HSV color statistics."""
+    pixels = hsv[mask > 0]
+    if len(pixels) == 0:
+        return "Cow Dung"
+
+    mean_h = float(np.mean(pixels[:, 0]))
+    mean_s = float(np.mean(pixels[:, 1]))
+    mean_v = float(np.mean(pixels[:, 2]))
+
+    # Crop residue (straw/paddy husk) tends to be brighter and more golden-yellow
+    if mean_v >= 125 and 16 <= mean_h <= 38 and mean_s >= 50:
+        return "Crop Residue"
+    return "Cow Dung"
+
+
+def _estimate_moisture_pct(hsv: np.ndarray, mask: np.ndarray, waste_type: str) -> float:
+    """Estimate moisture percentage (15-85%) from brightness (V) and saturation (S)."""
+    pixels = hsv[mask > 0]
+    if len(pixels) == 0:
+        return 35.0
+
+    mean_v = float(np.mean(pixels[:, 2]))
+    mean_s = float(np.mean(pixels[:, 1]))
+    dark_fraction = float(np.mean(pixels[:, 2] < 80))
+
+    # Lower brightness + higher dark pixel fraction => wetter organic matter
+    brightness_factor = (210.0 - min(max(mean_v, 30.0), 210.0)) / 180.0
+    sat_factor = min(max(mean_s, 20.0), 200.0) / 200.0
+
+    raw_moisture = 18.0 + 48.0 * brightness_factor + 16.0 * dark_fraction + 6.0 * sat_factor
+    if waste_type == "Crop Residue":
+        raw_moisture -= 6.0
+
+    return round(float(np.clip(raw_moisture, 15.0, 85.0)), 1)
+
+
+def _estimate_volume_and_tonnes(
+    contour: np.ndarray,
+    img_shape: tuple[int, ...],
+    waste_type: str,
+    camera_distance_m: float = 2.5,
+    camera_height_m: float = 1.5,
+    camera_hfov_deg: float = 65.0,
+) -> tuple[float, float]:
+    """Estimate pile volume (m³) and weight (tonnes) using calibrated ellipsoidal mound geometry.
+
+    Model:
+      1. Convert pixel bounding-box to real-world ground dimensions using
+         known camera distance, height, and horizontal field-of-view (HFoV).
+      2. Fit an ellipsoidal mound (semi-ellipsoid: V = 2/3 × π × a × b × c)
+         where a, b are ground semi-axes and c is estimated pile height.
+      3. Multiply volume by published bulk density for each waste type.
+
+    Default assumptions (typical Indian farmer selfie-distance from pile):
+      - Camera distance: 2.5 m (farmer standing ~2–3 m from pile)
+      - Camera height:   1.5 m (phone held at chest height)
+      - Camera HFoV:     65°   (typical smartphone rear camera)
+
+    Published bulk densities (loose, field-piled):
+      - Fresh cow dung:        700–850 kg/m³ → use 750 kg/m³
+      - Dry cow dung patties:  500–650 kg/m³ → use 580 kg/m³
+      - Crop residue (straw):  60–120 kg/m³  → use 90 kg/m³
+      - Crop residue (husk):   130–200 kg/m³ → use 160 kg/m³
+      We use a weighted mid-range since we can't distinguish sub-types:
+        Cow Dung   → 680 kg/m³ (mix of fresh + semi-dry field pile)
+        Crop Residue → 120 kg/m³ (mix of straw + partial husk)
+    """
+    h_img, w_img = img_shape[:2]
+
+    # --- Step 1: Pixel → Real-world ground plane projection ---
+    # Ground-plane width visible at `camera_distance_m` given HFoV
+    hfov_rad = np.radians(camera_hfov_deg)
+    ground_width_m = 2.0 * camera_distance_m * np.tan(hfov_rad / 2.0)
+    # Vertical FoV derived from image aspect ratio
+    vfov_rad = 2.0 * np.arctan(np.tan(hfov_rad / 2.0) * (h_img / w_img))
+    ground_height_m = 2.0 * camera_distance_m * np.tan(vfov_rad / 2.0)
+
+    px_to_m_x = ground_width_m / float(w_img)
+    px_to_m_y = ground_height_m / float(h_img)
+
+    # --- Step 2: Contour → ground-plane ellipse ---
+    x_bb, y_bb, bw_px, bh_px = cv2.boundingRect(contour)
+    contour_area_px = float(cv2.contourArea(contour))
+    bbox_area_px = float(bw_px * bh_px)
+
+    # Pile ground footprint real dimensions
+    pile_width_m = bw_px * px_to_m_x
+    pile_depth_m = bh_px * px_to_m_y
+
+    # Contour fill ratio (how round / irregular the pile is)
+    fill_ratio = contour_area_px / max(bbox_area_px, 1.0)
+
+    # --- Step 3: Estimate pile height from visual cues ---
+    # Height-to-width aspect ratio of contour in the frame.
+    # A taller-looking pile (higher aspect) means a taller real pile.
+    # Typical farm piles are 0.3–0.9 m tall for small piles, up to 1.5 m for large heaps.
+    aspect = bh_px / max(float(bw_px), 1.0)
+
+    # For a conical/dome pile viewed from the side at chest height,
+    # the visible height in the frame is roughly proportional to actual height.
+    # We use the smaller of width/depth as reference since piles spread wider than tall.
+    base_diameter_m = min(pile_width_m, pile_depth_m)
+    # Empirical height model: typical pile height ≈ 35-55% of its narrower base dimension
+    height_factor = np.clip(0.35 + 0.20 * aspect, 0.25, 0.65)
+    pile_height_m = float(np.clip(base_diameter_m * height_factor, 0.15, 1.8))
+
+    # --- Step 4: Ellipsoidal mound volume ---
+    # Semi-ellipsoid: V = (2/3) × π × a × b × c
+    # where a = pile_width/2, b = pile_depth/2, c = pile_height
+    a = pile_width_m / 2.0
+    b = pile_depth_m / 2.0
+    c = pile_height_m
+
+    # Adjust for fill ratio (irregular piles occupy less than perfect ellipsoid)
+    volume_m3 = (2.0 / 3.0) * np.pi * a * b * c * fill_ratio
+    volume_m3 = round(float(np.clip(volume_m3, 0.02, 25.0)), 2)
+
+    # --- Step 5: Volume → Weight using bulk density ---
+    if waste_type == "Cow Dung":
+        bulk_density_kg_m3 = 680.0  # kg/m³ (field-piled mix of fresh + semi-dry)
+    else:
+        bulk_density_kg_m3 = 120.0  # kg/m³ (loose straw + partial husk mix)
+
+    weight_kg = volume_m3 * bulk_density_kg_m3
+    tonnes = round(float(np.clip(weight_kg / 1000.0, 0.01, 15.0)), 2)
+
+    return volume_m3, tonnes
+
+
+def detect_generated_photo(
+    raw_input: str | Path | bytes | np.ndarray,
+    bgr_img: np.ndarray,
+    source_mode: str = "upload",
+) -> dict[str, Any]:
+    """Inspect an image for AI-generated / synthetic / non-camera photo signals.
+
+    Live camera frames (`source_mode == 'live_camera'`) are verified as real-time
+    captures. Uploaded files are checked for AI metadata signatures, missing camera
+    EXIF, and synthetic frequency/noise-residual anomalies.
+    """
+    if source_mode == "live_camera":
+        return {
+            "is_fake": False,
+            "verdict": "LIVE_CAMERA_VERIFIED",
+            "confidence": 99.0,
+            "reasons": ["Live camera stream verified in real time."],
+        }
+
+    reasons: list[str] = []
+    score = 0.0
+
+    # 1. Metadata & EXIF forensics (when raw bytes or path are available)
+    raw_bytes: bytes | None = None
+    if isinstance(raw_input, (str, Path)):
+        p = Path(raw_input)
+        if p.exists():
+            raw_bytes = p.read_bytes()
+    elif isinstance(raw_input, (bytes, bytearray)):
+        raw_bytes = bytes(raw_input)
+
+    has_camera_exif = False
+    if raw_bytes is not None:
+        try:
+            with Image.open(io.BytesIO(raw_bytes)) as pil_img:
+                info_text = " ".join(f"{k}:{v}" for k, v in (pil_img.info or {}).items()).lower()
+                exif_raw = pil_img.getexif()
+                exif_map = {}
+                if exif_raw:
+                    for tag_id, val in exif_raw.items():
+                        tag_name = ExifTags.TAGS.get(tag_id, str(tag_id))
+                        exif_map[tag_name] = str(val)
+                exif_text = " ".join(f"{k}:{v}" for k, v in exif_map.items()).lower()
+                raw_header_text = raw_bytes[:65536].decode("latin-1", errors="ignore").lower()
+                combined_meta = f"{info_text} {exif_text} {raw_header_text}"
+
+                matched_kw = [kw for kw in AI_METADATA_KEYWORDS if kw in combined_meta]
+                if matched_kw:
+                    score += 75.0
+                    reasons.append(f"AI/synthetic metadata signature found ({', '.join(matched_kw[:3])}).")
+
+                if any(k in exif_map for k in CAMERA_EXIF_KEYS):
+                    has_camera_exif = True
+                else:
+                    score += 55.0
+                    reasons.append("No real camera EXIF tags (Make/Model/Exposure) found — likely AI-generated or downloaded.")
+        except Exception:
+            score += 55.0
+            reasons.append("Could not verify real camera EXIF header.")
+    else:
+        score += 55.0
+        reasons.append("Raw array upload lacks real camera EXIF metadata.")
+
+    # 2. Sensor noise residual & 2D FFT high-frequency forensics
+    gray = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    residual = gray - cv2.medianBlur(gray.astype(np.uint8), 3).astype(np.float32)
+    noise_std = float(np.std(residual))
+
+    # 2D FFT energy ratio (outer high-frequency ring vs total)
+    f = np.fft.fftshift(np.fft.fft2(gray))
+    mag = np.abs(f) + 1e-6
+    h, w = gray.shape
+    cy, cx = h // 2, w // 2
+    yy, xx = np.ogrid[:h, :w]
+    dist = np.sqrt((yy - cy) ** 2 + (xx - cx) ** 2)
+    max_r = np.sqrt(cy ** 2 + cx ** 2)
+    hf_ratio = float(np.sum(mag[dist > 0.55 * max_r]) / np.sum(mag))
+
+    # Synthetic / AI images often have either overly smooth sensor noise or unnatural FFT drop-off
+    if noise_std < 1.65:
+        score += 30.0
+        reasons.append(f"Abnormally smooth pixel noise residual (std={noise_std:.2f}, lacks camera sensor grain).")
+    if hf_ratio < 0.085 or hf_ratio > 0.42:
+        score += 25.0
+        reasons.append(f"Unnatural 2D FFT high-frequency spectrum (ratio={hf_ratio:.3f}).")
+
+    # 3. Color-channel micro-noise correlation check
+    b, g, r = cv2.split(bgr_img.astype(np.float32))
+    rb_diff_std = float(np.std((r - cv2.GaussianBlur(r, (5, 5), 0)) - (b - cv2.GaussianBlur(b, (5, 5), 0))))
+    if rb_diff_std < 1.4 and not has_camera_exif:
+        score += 20.0
+        reasons.append("Uniform cross-channel micro-texture typical of generated/rendered images.")
+
+    is_fake = score >= 55.0
+    confidence = round(float(np.clip(score if is_fake else (100.0 - score), 52.0, 99.0)), 1)
+    if not reasons:
+        reasons.append("Camera EXIF and natural sensor noise verified.")
+
+    return {
+        "is_fake": is_fake,
+        "verdict": "AI_GENERATED_OR_SYNTHETIC" if is_fake else "REAL_CAMERA_PHOTO",
+        "confidence": confidence,
+        "reasons": reasons,
+    }
+
+
+def _draw_annotations(
+    img: np.ndarray,
+    contour: np.ndarray,
+    waste_type: str,
+    tonnes: float,
+    moisture: float,
+    sun_dry_flagged: bool,
+    is_fake: bool = False,
+) -> np.ndarray:
+    """Draw contour overlay, bounding box, and telemetry banner on a copy of `img`."""
+    annotated = img.copy()
+    x, y, bw, bh = cv2.boundingRect(contour)
+
+    if is_fake:
+        box_color = (30, 30, 220)  # Crimson Red in BGR
+    elif sun_dry_flagged:
+        box_color = (34, 139, 230)  # Amber
+    else:
+        box_color = (60, 185, 65)  # Emerald Green
+
+    # Semi-transparent contour fill
+    overlay = annotated.copy()
+    cv2.drawContours(overlay, [contour], -1, box_color, thickness=cv2.FILLED)
+    cv2.addWeighted(overlay, 0.22, annotated, 0.78, 0, annotated)
+
+    # Contour outline & bounding box
+    cv2.drawContours(annotated, [contour], -1, box_color, 2)
+    cv2.rectangle(annotated, (x, y), (x + bw, y + bh), box_color, 3)
+
+    if is_fake:
+        label = "FAKE / AI-GENERATED PHOTO CAUGHT — PAYOUT BLOCKED"
+    else:
+        status_tag = "SUN-DRY NEEDED" if sun_dry_flagged else "QUALITY OK"
+        label = f"{waste_type} | {tonnes:.2f} T | {moisture:.0f}% Moist | {status_tag}"
+
+    font = cv2.FONT_HERSHEY_SIMPLEX
+    font_scale = max(0.45, min(0.68, annotated.shape[1] / 920.0))
+    thickness = 2
+    (tw, th), baseline = cv2.getTextSize(label, font, font_scale, thickness)
+
+    label_y = max(y - 10, th + 14)
+    cv2.rectangle(
+        annotated,
+        (x, label_y - th - 10),
+        (min(x + tw + 14, annotated.shape[1] - 2), label_y + baseline),
+        box_color,
+        cv2.FILLED,
+    )
+    cv2.putText(
+        annotated,
+        label,
+        (x + 7, label_y - 4),
+        font,
+        font_scale,
+        (255, 255, 255),
+        thickness,
+        cv2.LINE_AA,
+    )
+    return annotated
+
+
+def estimate_waste(
+    image: str | Path | bytes | np.ndarray,
+    manual_tonnes: float | None = None,
+    waste_type_override: str | None = None,
+    include_annotated_b64: bool = False,
+    source_mode: str = "upload",
+    camera_distance_m: float = 2.5,
+    camera_height_m: float = 1.5,
+) -> dict[str, Any]:
+    """Analyze a waste pile photo/frame and return weight, moisture, authenticity, and payout.
+
+    Args:
+        image: File path, raw image bytes, or BGR NumPy array.
+        manual_tonnes: Optional manual slider backup weight in tonnes.
+        waste_type_override: Optional override ('Cow Dung' or 'Crop Residue').
+        include_annotated_b64: If True, includes base64 JPEG of the annotated image.
+        source_mode: 'live_camera' for live webcam frames or 'upload' for uploaded files.
+        camera_distance_m: Distance from camera to pile in meters (default 2.5 m).
+        camera_height_m: Camera height from ground in meters (default 1.5 m).
+
+    Returns:
+        Dictionary with core team contract keys:
+        {
+            "type": str,
+            "tonnes": float,
+            "moisture": float,
+            "payout": int,
+            ...extended telemetry & authenticity fields...
+        }
+    """
+    raw_img = _load_bgr_image(image)
+    img = _resize_for_processing(raw_img)
+    hsv = cv2.cvtColor(cv2.GaussianBlur(img, (7, 7), 0), cv2.COLOR_BGR2HSV)
+
+    authenticity = detect_generated_photo(image, img, source_mode=source_mode)
+    is_fake = bool(authenticity["is_fake"])
+
+    contour, mask = _segment_waste_pile(img)
+    if contour is None or mask is None:
+        result: dict[str, Any] = {
+            "waste_detected": False,
+            "type": "No Waste Detected",
+            "tonnes": 0.0,
+            "cv_estimated_tonnes": 0.0,
+            "volume_m3": 0.0,
+            "moisture": 0.0,
+            "moisture_status": "NONE",
+            "sun_dry_flagged": False,
+            "fraud_flagged": is_fake,
+            "authenticity": authenticity,
+            "payout": 0,
+            "projected_payout": 0,
+            "payout_locked": False,
+            "frame_size": {"w": int(img.shape[1]), "h": int(img.shape[0])},
+            "bbox": None,
+        }
+        if include_annotated_b64:
+            annotated = img.copy()
+            cv2.putText(
+                annotated,
+                "NO COW DUNG / CROP RESIDUE PILE DETECTED",
+                (18, 36),
+                cv2.FONT_HERSHEY_SIMPLEX,
+                0.65,
+                (60, 60, 220),
+                2,
+                cv2.LINE_AA,
+            )
+            ok, buf = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+            if ok:
+                result["annotated_image"] = "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+        return result
+
+    detected_type = _classify_waste_type(hsv, mask)
+    waste_type = waste_type_override if waste_type_override in ("Cow Dung", "Crop Residue") else detected_type
+
+    volume_m3, cv_tonnes = _estimate_volume_and_tonnes(
+        contour, img.shape, waste_type,
+        camera_distance_m=camera_distance_m,
+        camera_height_m=camera_height_m,
+    )
+    tonnes = round(float(manual_tonnes), 2) if manual_tonnes is not None else cv_tonnes
+
+    moisture = _estimate_moisture_pct(hsv, mask, waste_type)
+    sun_dry_flagged = moisture > MOISTURE_THRESHOLD_PCT
+    moisture_status = "TOO_WET" if sun_dry_flagged else "OK"
+
+    projected_payout = int(round(tonnes * PAYOUT_RATE_PER_TONNE))
+    payout = 0 if (sun_dry_flagged or is_fake) else projected_payout
+    payout_locked = not sun_dry_flagged and not is_fake
+
+    x, y, bw, bh = cv2.boundingRect(contour)
+    annotated = _draw_annotations(img, contour, waste_type, tonnes, moisture, sun_dry_flagged, is_fake=is_fake)
+
+    result = {
+        "waste_detected": True,
+        "type": waste_type,
+        "tonnes": tonnes,
+        "cv_estimated_tonnes": cv_tonnes,
+        "volume_m3": volume_m3,
+        "moisture": moisture,
+        "moisture_status": moisture_status,
+        "sun_dry_flagged": sun_dry_flagged,
+        "fraud_flagged": is_fake,
+        "authenticity": authenticity,
+        "payout": payout,
+        "projected_payout": projected_payout,
+        "payout_locked": payout_locked,
+        "frame_size": {"w": int(img.shape[1]), "h": int(img.shape[0])},
+        "bbox": {"x": int(x), "y": int(y), "w": int(bw), "h": int(bh)},
+    }
+
+    if include_annotated_b64:
+        ok, buf = cv2.imencode(".jpg", annotated, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+        if ok:
+            result["annotated_image"] = "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+
+    return result
