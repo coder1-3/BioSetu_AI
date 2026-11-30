@@ -195,6 +195,41 @@ def _estimate_moisture_pct(hsv: np.ndarray, mask: np.ndarray, waste_type: str) -
     return round(float(np.clip(raw_moisture, 15.0, 85.0)), 1)
 
 
+def _detect_reference_scale(
+    img: np.ndarray, pile_mask: np.ndarray | None, reference_width_cm: float = 29.7
+) -> tuple[float | None, dict[str, int] | None]:
+    """Detect a white rectangular calibration card (e.g. A4 sheet 29.7 cm) beside the pile.
+
+    Returns (px_to_m, ref_bbox) if a clean rectangular reference card is found, else (None, None).
+    """
+    h, w = img.shape[:2]
+    img_area = float(h * w)
+    hsv = cv2.cvtColor(cv2.GaussianBlur(img, (5, 5), 0), cv2.COLOR_BGR2HSV)
+    # Bright, low-saturation white calibration card / A4 paper
+    white_mask = cv2.inRange(hsv, np.array([0, 0, 228]), np.array([180, 25, 255]))
+    if pile_mask is not None:
+        white_mask[pile_mask > 0] = 0
+
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
+    white_mask = cv2.morphologyEx(white_mask, cv2.MORPH_CLOSE, kernel)
+    contours, _ = cv2.findContours(white_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    for c in sorted(contours, key=cv2.contourArea, reverse=True):
+        area = float(cv2.contourArea(c))
+        if area < 0.004 * img_area or area > 0.08 * img_area:
+            continue
+        x, y, bw, bh = cv2.boundingRect(c)
+        rect_fill = area / max(float(bw * bh), 1.0)
+        aspect = max(bw, bh) / max(min(bw, bh), 1.0)
+        # Rectangular calibration card / A4 paper (aspect ~1.0 to 2.2, crisp rectangle)
+        if rect_fill >= 0.78 and 1.0 <= aspect <= 2.3:
+            ref_px = float(max(bw, bh))
+            px_to_m = (reference_width_cm / 100.0) / ref_px
+            return px_to_m, {"x": int(x), "y": int(y), "w": int(bw), "h": int(bh)}
+
+    return None, None
+
+
 def _estimate_volume_and_tonnes(
     contour: np.ndarray,
     img_shape: tuple[int, ...],
@@ -202,42 +237,21 @@ def _estimate_volume_and_tonnes(
     camera_distance_m: float = 2.5,
     camera_height_m: float = 1.5,
     camera_hfov_deg: float = 65.0,
+    px_to_m_override: float | None = None,
 ) -> tuple[float, float]:
-    """Estimate pile volume (m³) and weight (tonnes) using calibrated ellipsoidal mound geometry.
-
-    Model:
-      1. Convert pixel bounding-box to real-world ground dimensions using
-         known camera distance, height, and horizontal field-of-view (HFoV).
-      2. Fit an ellipsoidal mound (semi-ellipsoid: V = 2/3 × π × a × b × c)
-         where a, b are ground semi-axes and c is estimated pile height.
-      3. Multiply volume by published bulk density for each waste type.
-
-    Default assumptions (typical Indian farmer selfie-distance from pile):
-      - Camera distance: 2.5 m (farmer standing ~2–3 m from pile)
-      - Camera height:   1.5 m (phone held at chest height)
-      - Camera HFoV:     65°   (typical smartphone rear camera)
-
-    Published bulk densities (loose, field-piled):
-      - Fresh cow dung:        700–850 kg/m³ → use 750 kg/m³
-      - Dry cow dung patties:  500–650 kg/m³ → use 580 kg/m³
-      - Crop residue (straw):  60–120 kg/m³  → use 90 kg/m³
-      - Crop residue (husk):   130–200 kg/m³ → use 160 kg/m³
-      We use a weighted mid-range since we can't distinguish sub-types:
-        Cow Dung   → 680 kg/m³ (mix of fresh + semi-dry field pile)
-        Crop Residue → 120 kg/m³ (mix of straw + partial husk)
-    """
+    """Estimate pile volume (m³) and weight (tonnes) using calibrated ellipsoidal mound geometry."""
     h_img, w_img = img_shape[:2]
 
-    # --- Step 1: Pixel → Real-world ground plane projection ---
-    # Ground-plane width visible at `camera_distance_m` given HFoV
-    hfov_rad = np.radians(camera_hfov_deg)
-    ground_width_m = 2.0 * camera_distance_m * np.tan(hfov_rad / 2.0)
-    # Vertical FoV derived from image aspect ratio
-    vfov_rad = 2.0 * np.arctan(np.tan(hfov_rad / 2.0) * (h_img / w_img))
-    ground_height_m = 2.0 * camera_distance_m * np.tan(vfov_rad / 2.0)
-
-    px_to_m_x = ground_width_m / float(w_img)
-    px_to_m_y = ground_height_m / float(h_img)
+    if px_to_m_override is not None and px_to_m_override > 0:
+        px_to_m_x = px_to_m_override
+        px_to_m_y = px_to_m_override
+    else:
+        hfov_rad = np.radians(camera_hfov_deg)
+        ground_width_m = 2.0 * camera_distance_m * np.tan(hfov_rad / 2.0)
+        vfov_rad = 2.0 * np.arctan(np.tan(hfov_rad / 2.0) * (h_img / w_img))
+        ground_height_m = 2.0 * camera_distance_m * np.tan(vfov_rad / 2.0)
+        px_to_m_x = ground_width_m / float(w_img)
+        px_to_m_y = ground_height_m / float(h_img)
 
     # --- Step 2: Contour → ground-plane ellipse ---
     x_bb, y_bb, bw_px, bh_px = cv2.boundingRect(contour)
@@ -288,23 +302,49 @@ def _estimate_volume_and_tonnes(
     return volume_m3, tonnes
 
 
+def _compute_ela(bgr_img: np.ndarray, quality: int = 90, include_heatmap: bool = False) -> dict[str, Any]:
+    """Compute Error Level Analysis (ELA) residuals and optional Inferno heatmap."""
+    ok, buf = cv2.imencode(".jpg", bgr_img, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+    if not ok:
+        return {"ela_mean": 0.0, "ela_std": 0.0, "ela_heatmap": None}
+
+    recomp = cv2.imdecode(np.frombuffer(buf.tobytes(), dtype=np.uint8), cv2.IMREAD_COLOR)
+    diff = cv2.absdiff(bgr_img, recomp).astype(np.float32)
+    ela_gray = np.mean(diff, axis=2)
+    ela_mean = float(np.mean(ela_gray))
+    ela_std = float(np.std(ela_gray))
+
+    heatmap_b64 = None
+    if include_heatmap:
+        scaled = np.clip(ela_gray * 14.0, 0, 255).astype(np.uint8)
+        colored = cv2.applyColorMap(scaled, cv2.COLORMAP_INFERNO)
+        ok_hm, hm_buf = cv2.imencode(".jpg", colored, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
+        if ok_hm:
+            heatmap_b64 = "data:image/jpeg;base64," + base64.b64encode(hm_buf.tobytes()).decode("ascii")
+
+    return {"ela_mean": round(ela_mean, 3), "ela_std": round(ela_std, 3), "ela_heatmap": heatmap_b64}
+
+
 def detect_generated_photo(
     raw_input: str | Path | bytes | np.ndarray,
     bgr_img: np.ndarray,
     source_mode: str = "upload",
+    include_heatmap: bool = False,
 ) -> dict[str, Any]:
     """Inspect an image for AI-generated / synthetic / non-camera photo signals.
 
-    Live camera frames (`source_mode == 'live_camera'`) are verified as real-time
-    captures. Uploaded files are checked for AI metadata signatures, missing camera
-    EXIF, and synthetic frequency/noise-residual anomalies.
+    Combines EXIF/XMP/C2PA metadata forensics, Error Level Analysis (ELA),
+    2D FFT frequency-domain analysis, and sensor noise residual checks, and
+    surfaces uncertainty for compressed/EXIF-stripped real photos.
     """
     if source_mode == "live_camera":
         return {
             "is_fake": False,
+            "uncertain": False,
             "verdict": "LIVE_CAMERA_VERIFIED",
             "confidence": 99.0,
             "reasons": ["Live camera stream verified in real time."],
+            "ela_heatmap": None,
         }
 
     reasons: list[str] = []
@@ -374,22 +414,32 @@ def detect_generated_photo(
         score += 25.0
         reasons.append(f"Unnatural 2D FFT high-frequency spectrum (ratio={hf_ratio:.3f}).")
 
-    # 3. Color-channel micro-noise correlation check (only suspicious when combined with low noise)
+    # 3. Color-channel micro-noise correlation & Error Level Analysis (ELA)
     b, g, r = cv2.split(bgr_img.astype(np.float32))
     rb_diff_std = float(np.std((r - cv2.GaussianBlur(r, (5, 5), 0)) - (b - cv2.GaussianBlur(b, (5, 5), 0))))
     if rb_diff_std < 1.0 and noise_std < 2.5 and not has_camera_exif:
         score += 20.0
         reasons.append("Uniform cross-channel micro-texture typical of generated/rendered images.")
 
+    ela = _compute_ela(bgr_img, quality=90, include_heatmap=include_heatmap)
+    if ela["ela_std"] < 1.15 and noise_std < 2.2 and not has_camera_exif:
+        score += 20.0
+        reasons.append(f"Flat Error Level Analysis residual (ela_std={ela['ela_std']:.2f}) suggests synthetic generation.")
+
     is_fake = score >= 55.0
+    uncertain = (not is_fake) and (20.0 <= score < 55.0)
     confidence = round(float(np.clip(score if is_fake else (100.0 - score), 52.0, 99.0)), 1)
     if not reasons:
-        reasons.append("Camera EXIF and natural sensor noise verified.")
+        reasons.append("Camera EXIF, ELA residuals, and sensor noise verified.")
 
     return {
         "is_fake": is_fake,
+        "uncertain": uncertain,
         "verdict": "AI_GENERATED_OR_SYNTHETIC" if is_fake else "REAL_CAMERA_PHOTO",
         "confidence": confidence,
+        "ela_mean": ela["ela_mean"],
+        "ela_std": ela["ela_std"],
+        "ela_heatmap": ela["ela_heatmap"],
         "reasons": reasons,
     }
 
@@ -463,6 +513,8 @@ def estimate_waste(
     source_mode: str = "upload",
     camera_distance_m: float = 2.5,
     camera_height_m: float = 1.5,
+    reference_width_cm: float = 29.7,
+    include_heatmap: bool | None = None,
 ) -> dict[str, Any]:
     """Analyze a waste pile photo/frame and return weight, moisture, authenticity, and payout.
 
@@ -489,7 +541,8 @@ def estimate_waste(
     img = _resize_for_processing(raw_img)
     hsv = cv2.cvtColor(cv2.GaussianBlur(img, (7, 7), 0), cv2.COLOR_BGR2HSV)
 
-    authenticity = detect_generated_photo(image, img, source_mode=source_mode)
+    want_heatmap = include_heatmap if include_heatmap is not None else (include_annotated_b64 and source_mode == "upload")
+    authenticity = detect_generated_photo(image, img, source_mode=source_mode, include_heatmap=want_heatmap)
     is_fake = bool(authenticity["is_fake"])
 
     contour, mask = _segment_waste_pile(img)
@@ -531,10 +584,16 @@ def estimate_waste(
     detected_type = _classify_waste_type(hsv, mask)
     waste_type = waste_type_override if waste_type_override in ("Cow Dung", "Crop Residue") else detected_type
 
+    ref_px_to_m, ref_bbox = _detect_reference_scale(img, mask, reference_width_cm=reference_width_cm)
+    scale_mode = "reference_object" if ref_px_to_m is not None else "camera_distance"
+
     volume_m3, cv_tonnes = _estimate_volume_and_tonnes(
-        contour, img.shape, waste_type,
+        contour,
+        img.shape,
+        waste_type,
         camera_distance_m=camera_distance_m,
         camera_height_m=camera_height_m,
+        px_to_m_override=ref_px_to_m,
     )
     tonnes = round(float(manual_tonnes), 2) if manual_tonnes is not None else cv_tonnes
 
@@ -565,6 +624,8 @@ def estimate_waste(
         "payout_locked": payout_locked,
         "frame_size": {"w": int(img.shape[1]), "h": int(img.shape[0])},
         "bbox": {"x": int(x), "y": int(y), "w": int(bw), "h": int(bh)},
+        "scale_mode": scale_mode,
+        "ref_bbox": ref_bbox,
     }
 
     if include_annotated_b64:
