@@ -1,0 +1,23 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html, body {
+    overflow-x: clip;
+    max-width: 100vw;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    @apply bg-paper text-charcoal antialiased;
+    font-feature-settings: 'cv11', 'ss01';
+  }
+  /* Prevent mobile browser auto-zoom by enforcing at least 16px font-size */
+  input, select, textarea {
+    font-size: 16px;
+  }
+  /* Fast responsiveness on touch interactions */
+  button, a {
+    touch-action: manipulation;
+  }
+}
