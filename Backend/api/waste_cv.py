@@ -634,3 +634,210 @@ def estimate_waste(
             result["annotated_image"] = "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
 
     return result
+
+
+def _render_3d_mesh_preview(voxels: np.ndarray, volume_m3: float, tonnes: float, density_kg_m3: float) -> str | None:
+    """Render an isometric 3D voxel-surface preview of the reconstructed pile."""
+    canvas = np.full((340, 480, 3), (18, 26, 20), dtype=np.uint8)
+    nx, ny, nz = voxels.shape
+
+    # Extract surface voxels (occupied with at least one empty 6-neighbor)
+    padded = np.pad(voxels, 1, mode="constant", constant_values=False)
+    is_surface = voxels & (
+        ~padded[:-2, 1:-1, 1:-1]
+        | ~padded[2:, 1:-1, 1:-1]
+        | ~padded[1:-1, :-2, 1:-1]
+        | ~padded[1:-1, 2:, 1:-1]
+        | ~padded[1:-1, 1:-1, :-2]
+        | ~padded[1:-1, 1:-1, 2:]
+    )
+    xs, ys, zs = np.where(is_surface)
+    if len(xs) == 0:
+        return None
+
+    # Isometric projection
+    cx_img, cy_img = 240, 225
+    scale = 4.2
+    nx_c, ny_c = xs - nx / 2.0, ys - ny / 2.0
+    iso_x = (nx_c - ny_c) * 0.866 * scale + cx_img
+    iso_y = (nx_c + ny_c) * 0.42 * scale - zs * 1.15 * scale + cy_img
+
+    # Painter's algorithm sort (back to front)
+    depth = nx_c + ny_c - zs * 0.3
+    order = np.argsort(depth)
+    for idx in order:
+        px, py = int(iso_x[idx]), int(iso_y[idx])
+        if 0 <= px < 480 and 0 <= py < 340:
+            height_ratio = zs[idx] / max(float(nz - 1), 1.0)
+            color = (
+                int(45 + 40 * height_ratio),
+                int(145 + 95 * height_ratio),
+                int(65 + 45 * height_ratio),
+            )
+            cv2.circle(canvas, (px, py), 3, color, -1)
+
+    cv2.putText(
+        canvas,
+        f"3D Mesh: {volume_m3:.2f} m3 x {int(density_kg_m3)} kg/m3 = {tonnes:.2f} T",
+        (14, 28),
+        cv2.FONT_HERSHEY_SIMPLEX,
+        0.54,
+        (230, 248, 234),
+        2,
+        cv2.LINE_AA,
+    )
+    ok, buf = cv2.imencode(".jpg", canvas, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+    if ok:
+        return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
+    return None
+
+
+def reconstruct_3d_volume(
+    frames: list[str | Path | bytes | np.ndarray],
+    camera_distance_m: float = 2.5,
+    sweep_angle_deg: float = 120.0,
+    waste_type_override: str | None = None,
+    camera_hfov_deg: float = 65.0,
+    reference_width_cm: float = 29.7,
+    include_mesh_preview: bool = True,
+) -> dict[str, Any]:
+    """Reconstruct a 3D visual-hull voxel mesh from multi-angle video frames to compute volume & mass.
+
+    Carves a 3D voxel grid across multiple camera viewpoints, computes enclosed
+    mesh volume (m³), and multiplies by average bulk density (850 kg/m³ for Cow Dung,
+    160 kg/m³ for Crop Residue).
+    """
+    if not frames:
+        raise ValueError("Provide at least 1 frame for 3D reconstruction.")
+
+    views: list[dict[str, Any]] = []
+    detected_types: list[str] = []
+    moistures: list[float] = []
+    px_to_m_samples: list[float] = []
+
+    for frame in frames:
+        img = _resize_for_processing(_load_bgr_image(frame))
+        contour, mask = _segment_waste_pile(img)
+        if contour is None or mask is None:
+            continue
+
+        h_img, w_img = img.shape[:2]
+        hsv = cv2.cvtColor(cv2.GaussianBlur(img, (7, 7), 0), cv2.COLOR_BGR2HSV)
+        wtype = waste_type_override if waste_type_override in ("Cow Dung", "Crop Residue") else _classify_waste_type(hsv, mask)
+        detected_types.append(wtype)
+        moistures.append(_estimate_moisture_pct(hsv, mask, wtype))
+
+        ref_px_to_m, _ = _detect_reference_scale(img, mask, reference_width_cm=reference_width_cm)
+        if ref_px_to_m is not None:
+            px_to_m = ref_px_to_m
+        else:
+            hfov_rad = np.radians(camera_hfov_deg)
+            ground_width_m = 2.0 * camera_distance_m * np.tan(hfov_rad / 2.0)
+            px_to_m = ground_width_m / float(w_img)
+        px_to_m_samples.append(px_to_m)
+
+        x, y, bw, bh = cv2.boundingRect(contour)
+        views.append({
+            "mask": mask,
+            "w": w_img,
+            "h": h_img,
+            "cx": x + bw / 2.0,
+            "y_bottom": y + bh,
+            "bw_m": bw * px_to_m,
+            "bh_m": bh * px_to_m,
+            "px_to_m": px_to_m,
+        })
+
+    if not views:
+        return {
+            "waste_detected": False,
+            "type": "No Waste Detected",
+            "volume_m3": 0.0,
+            "mass_kg": 0.0,
+            "tonnes": 0.0,
+            "density_kg_m3": 850.0,
+            "moisture": 0.0,
+            "payout": 0,
+            "views_used": 0,
+            "mesh_stats": {"vertices": 0, "faces": 0, "occupied_voxels": 0},
+            "mesh_preview": None,
+        }
+
+    waste_type = max(set(detected_types), key=detected_types.count)
+    density_kg_m3 = 850.0 if waste_type == "Cow Dung" else 160.0
+
+    # Physical bounding box of the 3D voxel grid in meters
+    max_width_m = float(np.clip(max(v["bw_m"] for v in views) * 1.15, 0.5, 6.0))
+    max_height_m = float(np.clip(max(v["bh_m"] for v in views) * 0.75, 0.25, 2.5))
+
+    nx, ny, nz = 36, 36, 24
+    xs = np.linspace(-max_width_m / 2.0, max_width_m / 2.0, nx)
+    ys = np.linspace(-max_width_m / 2.0, max_width_m / 2.0, ny)
+    zs = np.linspace(0.0, max_height_m, nz)
+    X, Y, Z = np.meshgrid(xs, ys, zs, indexing="ij")
+
+    n_views = len(views)
+    angles = np.linspace(-sweep_angle_deg / 2.0, sweep_angle_deg / 2.0, n_views) if n_views > 1 else np.array([0.0])
+
+    vote_count = np.zeros((nx, ny, nz), dtype=np.int32)
+    for view, theta_deg in zip(views, angles):
+        theta = np.radians(theta_deg)
+        u_m = X * np.cos(theta) + Y * np.sin(theta)
+        u_px = np.clip(np.round(view["cx"] + u_m / view["px_to_m"]).astype(np.int32), 0, view["w"] - 1)
+        v_px = np.clip(np.round(view["y_bottom"] - Z / view["px_to_m"]).astype(np.int32), 0, view["h"] - 1)
+        inside = view["mask"][v_px, u_px] > 0
+        vote_count += inside.astype(np.int32)
+
+    # Require silhouette agreement across at least 75% of views
+    min_votes = max(1, int(np.ceil(0.75 * n_views)))
+    voxels = vote_count >= min_votes
+
+    dx = max_width_m / nx
+    dy = max_width_m / ny
+    dz = max_height_m / nz
+    occupied = int(np.count_nonzero(voxels))
+    volume_m3 = round(float(np.clip(occupied * dx * dy * dz, 0.02, 25.0)), 2)
+
+    mass_kg = round(volume_m3 * density_kg_m3, 1)
+    tonnes = round(float(np.clip(mass_kg / 1000.0, 0.01, 20.0)), 2)
+
+    # Count exposed surface faces of the 3D voxel mesh
+    padded = np.pad(voxels, 1, mode="constant", constant_values=False)
+    faces = int(
+        np.sum(voxels & ~padded[:-2, 1:-1, 1:-1])
+        + np.sum(voxels & ~padded[2:, 1:-1, 1:-1])
+        + np.sum(voxels & ~padded[1:-1, :-2, 1:-1])
+        + np.sum(voxels & ~padded[1:-1, 2:, 1:-1])
+        + np.sum(voxels & ~padded[1:-1, 1:-1, :-2])
+        + np.sum(voxels & ~padded[1:-1, 1:-1, 2:])
+    )
+    vertices = int(faces // 2 + 2) if faces > 0 else 0
+
+    avg_moisture = round(float(np.mean(moistures)), 1)
+    sun_dry_flagged = avg_moisture > MOISTURE_THRESHOLD_PCT
+    projected_payout = int(round(tonnes * PAYOUT_RATE_PER_TONNE))
+    payout = 0 if sun_dry_flagged else projected_payout
+
+    mesh_preview = _render_3d_mesh_preview(voxels, volume_m3, tonnes, density_kg_m3) if include_mesh_preview else None
+
+    return {
+        "waste_detected": True,
+        "type": waste_type,
+        "volume_m3": volume_m3,
+        "density_kg_m3": density_kg_m3,
+        "mass_kg": mass_kg,
+        "tonnes": tonnes,
+        "moisture": avg_moisture,
+        "sun_dry_flagged": sun_dry_flagged,
+        "payout": payout,
+        "projected_payout": projected_payout,
+        "payout_locked": not sun_dry_flagged,
+        "views_used": n_views,
+        "mesh_stats": {
+            "vertices": vertices,
+            "faces": faces,
+            "occupied_voxels": occupied,
+            "grid": [nx, ny, nz],
+        },
+        "mesh_preview": mesh_preview,
+    }
