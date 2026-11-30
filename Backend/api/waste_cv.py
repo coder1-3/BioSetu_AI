@@ -339,14 +339,14 @@ def detect_generated_photo(
                 if any(k in exif_map for k in CAMERA_EXIF_KEYS):
                     has_camera_exif = True
                 else:
-                    score += 55.0
-                    reasons.append("No real camera EXIF tags (Make/Model/Exposure) found — likely AI-generated or downloaded.")
+                    score += 25.0
+                    reasons.append("No camera EXIF tags (Make/Model/Exposure) found (may be WhatsApp-compressed or downloaded).")
         except Exception:
-            score += 55.0
-            reasons.append("Could not verify real camera EXIF header.")
+            score += 25.0
+            reasons.append("Could not read image EXIF header.")
     else:
-        score += 55.0
-        reasons.append("Raw array upload lacks real camera EXIF metadata.")
+        score += 25.0
+        reasons.append("Raw array upload lacks camera EXIF metadata.")
 
     # 2. Sensor noise residual & 2D FFT high-frequency forensics
     gray = cv2.cvtColor(bgr_img, cv2.COLOR_BGR2GRAY).astype(np.float32)
@@ -371,10 +371,10 @@ def detect_generated_photo(
         score += 25.0
         reasons.append(f"Unnatural 2D FFT high-frequency spectrum (ratio={hf_ratio:.3f}).")
 
-    # 3. Color-channel micro-noise correlation check
+    # 3. Color-channel micro-noise correlation check (only suspicious when combined with low noise)
     b, g, r = cv2.split(bgr_img.astype(np.float32))
     rb_diff_std = float(np.std((r - cv2.GaussianBlur(r, (5, 5), 0)) - (b - cv2.GaussianBlur(b, (5, 5), 0))))
-    if rb_diff_std < 1.4 and not has_camera_exif:
+    if rb_diff_std < 1.0 and noise_std < 2.5 and not has_camera_exif:
         score += 20.0
         reasons.append("Uniform cross-channel micro-texture typical of generated/rendered images.")
 
