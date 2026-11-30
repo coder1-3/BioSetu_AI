@@ -76,6 +76,28 @@ export async function estimateWaste(imageOrPayload, options = {}) {
   };
 }
 
+export async function detectAiPhoto(imageFile) {
+  const formData = new FormData();
+  formData.append('image', imageFile);
+  return apiRequest('/detect-ai', { method: 'POST', body: formData });
+}
+
+export async function reconstruct3D(frames, cameraDistanceM = 2.5) {
+  return apiRequest('/reconstruct-3d', {
+    method: 'POST',
+    body: JSON.stringify({ frames, camera_distance_m: cameraDistanceM }),
+  });
+}
+
+export async function measureVideo(videoFile, options = {}) {
+  const formData = new FormData();
+  formData.append('video', videoFile);
+  Object.entries(options).forEach(([k, v]) => {
+    if (v !== undefined && v !== null && v !== '') formData.append(k, String(v));
+  });
+  return apiRequest('/measure-video', { method: 'POST', body: formData });
+}
+
 export async function checkSubsidy({ wasteType, village, quantity }) {
   return apiRequest('/check-subsidy', {
     method: 'POST',

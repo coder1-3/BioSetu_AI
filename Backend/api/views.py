@@ -196,6 +196,110 @@ def estimate_waste_view(request):
 
 
 @api_view(['POST'])
+@parser_classes([MultiPartParser, FormParser, JSONParser])
+def detect_ai_view(request):
+    import base64
+    from .waste_cv import _load_bgr_image, _resize_for_processing, detect_generated_photo
+
+    image_file = request.FILES.get('image') or request.FILES.get('photo')
+    image_b64 = request.data.get('image_b64')
+    if image_file is not None:
+        image_file.seek(0)
+        raw_bytes = image_file.read()
+        image_file.seek(0)
+    elif image_b64:
+        b64 = image_b64.split(',', 1)[1] if ',' in image_b64 else image_b64
+        raw_bytes = base64.b64decode(b64)
+    else:
+        return Response({"error": "Provide image file or image_b64."}, status=400)
+
+    bgr = _resize_for_processing(_load_bgr_image(raw_bytes))
+    res = detect_generated_photo(raw_bytes, bgr, source_mode='upload', include_heatmap=True)
+    return Response({
+        "label": res["verdict"],
+        "is_fake": res["is_fake"],
+        "uncertain": res.get("uncertain", False),
+        "confidence": res["confidence"],
+        "reasons": res["reasons"],
+        "ela_heatmap": res.get("ela_heatmap"),
+    })
+
+
+@api_view(['POST'])
+@parser_classes([JSONParser])
+def reconstruct_3d_view(request):
+    import base64
+    from .waste_cv import reconstruct_3d_volume
+
+    raw_frames = request.data.get('frames') or []
+    if not isinstance(raw_frames, list) or not raw_frames:
+        return Response({"error": "Provide a non-empty list of base64 frames."}, status=400)
+
+    try:
+        camera_distance_m = float(request.data.get('camera_distance_m', 2.5))
+    except (TypeError, ValueError):
+        camera_distance_m = 2.5
+
+    decoded = [
+        base64.b64decode(f.split(',', 1)[1] if ',' in f else f)
+        for f in raw_frames[:12]
+        if isinstance(f, str)
+    ]
+    res = reconstruct_3d_volume(
+        decoded,
+        camera_distance_m=camera_distance_m,
+        waste_type_override=request.data.get('waste_type'),
+        include_mesh_preview=True,
+    )
+    return Response(res)
+
+
+@api_view(['POST'])
+@parser_classes([MultiPartParser, FormParser, JSONParser])
+def measure_video_view(request):
+    import base64
+    import tempfile
+    from pathlib import Path
+    from .measurement import measure_video
+
+    video_file = request.FILES.get('video') or request.FILES.get('file')
+    video_b64 = request.data.get('video_b64')
+    if video_file is not None:
+        video_file.seek(0)
+        raw_video = video_file.read()
+    elif video_b64 and isinstance(video_b64, str):
+        raw_video = base64.b64decode(video_b64.split(',', 1)[1] if ',' in video_b64 else video_b64)
+    else:
+        return Response({"error": "Provide video file or video_b64."}, status=400)
+
+    def _opt_float(key):
+        val = request.data.get(key)
+        if val in (None, ''):
+            return None
+        return float(val)
+
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix='.mp4', delete=False) as tmp:
+            tmp.write(raw_video)
+            tmp_path = Path(tmp.name)
+
+        report = measure_video(
+            tmp_path,
+            reference_width_m=_opt_float('reference_width_m') or 0.297,
+            camera_distance_m=_opt_float('camera_distance_m'),
+            density_condition=str(request.data.get('density_condition') or 'semi_dry'),
+            custom_density_kg_m3=_opt_float('custom_density_kg_m3'),
+            sample_mass_kg=_opt_float('sample_mass_kg'),
+            sample_volume_m3=_opt_float('sample_volume_m3'),
+        )
+        return Response(report)
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+@api_view(['POST'])
 def check_subsidy_view(request):
     waste_type = request.data.get('wasteType') or request.data.get('waste_type') or 'Cattle Dung'
     village = request.data.get('village') or 'Adas'

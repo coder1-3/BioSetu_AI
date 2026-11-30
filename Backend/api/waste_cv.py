@@ -103,11 +103,33 @@ def _segment_waste_pile(img: np.ndarray) -> tuple[np.ndarray | None, np.ndarray 
 
     contours, _ = cv2.findContours(cleaned, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
 
+    # If a pile sits on brown dirt/soil, the color mask can merge pile + ground (> 65% of frame).
+    # Split oversized organic blobs cleanly using downscaled GrabCut around the central pile.
+    expanded_contours: list[np.ndarray] = []
+    for c in contours:
+        area = float(cv2.contourArea(c))
+        if area > 0.65 * img_area:
+            small = cv2.resize(img, (max(160, w // 2), max(120, h // 2)), interpolation=cv2.INTER_AREA)
+            sh, sw = small.shape[:2]
+            gc_mask = np.zeros((sh, sw), np.uint8)
+            bgd = np.zeros((1, 65), np.float64)
+            fgd = np.zeros((1, 65), np.float64)
+            rect = (int(sw * 0.12), int(sh * 0.14), int(sw * 0.76), int(sh * 0.76))
+            cv2.grabCut(small, gc_mask, rect, bgd, fgd, 2, cv2.GC_INIT_WITH_RECT)
+            fg_small = np.where((gc_mask == 2) | (gc_mask == 0), 0, 255).astype(np.uint8)
+            fg = cv2.resize(fg_small, (w, h), interpolation=cv2.INTER_NEAREST)
+            fg = cv2.morphologyEx(fg, cv2.MORPH_OPEN, kernel, iterations=1)
+            fg = cv2.morphologyEx(fg, cv2.MORPH_CLOSE, kernel, iterations=1)
+            sub_cs, _ = cv2.findContours(fg, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            expanded_contours.extend(sub_cs)
+        else:
+            expanded_contours.append(c)
+
     cx_img, cy_img = w / 2.0, h / 2.0
     best_contour: np.ndarray | None = None
     best_score = -1.0
 
-    for c in contours:
+    for c in expanded_contours:
         area = float(cv2.contourArea(c))
         if area < 0.04 * img_area or area > 0.65 * img_area:
             continue

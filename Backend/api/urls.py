@@ -9,6 +9,9 @@ urlpatterns = [
 
     # Farmer Operations
     path('estimate-waste', views.estimate_waste_view),
+    path('detect-ai', views.detect_ai_view),
+    path('reconstruct-3d', views.reconstruct_3d_view),
+    path('measure-video', views.measure_video_view),
     path('check-subsidy', views.check_subsidy_view),
     path('order-slurry', views.order_slurry_view),
 
