@@ -129,13 +129,20 @@ def _segment_waste_pile(img: np.ndarray) -> tuple[np.ndarray | None, np.ndarray 
         if lap_std < 5.8 or textured_frac < 0.14:
             continue
 
-        # Verify actual organic color coverage and either high clumpy texture or rich organic saturation
+        # Verify actual organic color coverage and either very clumpy texture (0.56+) or rich organic saturation (105+)
         color_cov = float(np.mean(color_mask[cand_mask > 0] > 0))
         mean_s = float(np.mean(hsv[:, :, 1][cand_mask > 0]))
         if color_cov < 0.55 or mean_s < 50.0:
             continue
-        if textured_frac < 0.42 and mean_s < 105.0:
+        if textured_frac < 0.56 and mean_s < 105.0:
             continue
+
+        # Reject potted-plant soil surrounded by green foliage
+        ring = cv2.dilate(cand_mask, kernel, iterations=2) & (~cand_mask)
+        if np.any(ring > 0):
+            green_mask = cv2.inRange(hsv, np.array([36, 45, 45]), np.array([85, 255, 255]))
+            if float(np.mean(green_mask[ring > 0] > 0)) > 0.22:
+                continue
 
         m = cv2.moments(c)
         if m["m00"] > 0:
