@@ -1,0 +1,212 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>BioSetu AI — K-Means Route & ISRO Bhuvan Map</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    body { margin: 0; font-family: system-ui, sans-serif; }
+    #controls {
+      padding: 12px 16px;
+      background: #111827;
+      color: #ffffff;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    button, a.nav-btn {
+      padding: 8px 14px;
+      border-radius: 6px;
+      border: none;
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 14px;
+      text-decoration: none;
+    }
+    #isroToggle { background: #f59e0b; color: #111827; }
+    .truck-bar {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .truck-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      background: #1f2937;
+      padding: 6px 10px;
+      border-radius: 8px;
+      font-size: 13px;
+    }
+    .color-dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+    a.nav-btn { background: #10b981; color: #ffffff; padding: 5px 10px; font-size: 12px; }
+    #map { height: calc(100vh - 64px); width: 100%; }
+  </style>
+</head>
+<body>
+  <div id="controls">
+    <strong>BioSetu AI Routes</strong>
+    <button id="isroToggle">Toggle ISRO Bhuvan Satellite Layer</button>
+    <div id="truckBar" class="truck-bar"></div>
+  </div>
+  <div id="map"></div>
+
+  <!-- Loads output written by route_optimizer.py (no server needed locally) -->
+  <script src="route_data.js"></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+
+  <script>
+    // Fallback data if map.html is opened before running route_optimizer.py
+    const fallbackData = {
+      plant: { name: "Anand Biogas Plant", lat: 22.5480, lng: 72.9210 },
+      ready_trucks: [
+        {
+          truck_id: "Truck 1",
+          cluster_id: 0,
+          total_tonnes: 3.0,
+          straight_line_km: 17.18,
+          ordered_stops: [
+            { id: "F2", name: "Vasad Farm", lat: 22.4620, lng: 73.0580, tonnes: 1.0 },
+            { id: "F1", name: "Adas Farm", lat: 22.4850, lng: 73.0250, tonnes: 1.0 },
+            { id: "F3", name: "Mogar Farm", lat: 22.5180, lng: 72.9920, tonnes: 1.0 }
+          ],
+          google_maps_url: "https://www.google.com/maps/dir/?api=1&origin=22.462,73.058&destination=22.548,72.921&waypoints=22.485,73.025%7C22.518,72.992&travelmode=driving"
+        }
+      ]
+    };
+
+    const routeData = window.ROUTE_DATA || fallbackData;
+    const truckColors = ["#2563eb", "#9333ea", "#ea580c", "#0d9488", "#dc2626"];
+
+    // 1. Initialize Leaflet map centered on Vadodara-Anand belt
+    const map = L.map("map").setView([routeData.plant.lat, routeData.plant.lng], 12);
+
+    // 2. Base OpenStreetMap layer
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      attribution: "&copy; OpenStreetMap contributors"
+    }).addTo(map);
+
+    // 3. ISRO Bhuvan Satellite WMS layer + fast Esri fallback underneath
+    const isroBhuvanLayer = L.tileLayer.wms("https://bhuvan-ras1.nrsc.gov.in/bhuvan/wms", {
+      layers: "india3",
+      format: "image/png",
+      transparent: true,
+      attribution: "ISRO Bhuvan NRSC"
+    });
+
+    const esriSatelliteFallback = L.tileLayer(
+      "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+      { attribution: "Satellite Imagery Fallback" }
+    );
+
+    let satelliteOn = false;
+    document.getElementById("isroToggle").addEventListener("click", () => {
+      if (!satelliteOn) {
+        esriSatelliteFallback.addTo(map);
+        isroBhuvanLayer.addTo(map);
+        satelliteOn = true;
+      } else {
+        map.removeLayer(isroBhuvanLayer);
+        map.removeLayer(esriSatelliteFallback);
+        satelliteOn = false;
+      }
+    });
+
+    // 4. Plot Biogas Plant marker (green)
+    const plant = routeData.plant;
+    L.circleMarker([plant.lat, plant.lng], {
+      radius: 11,
+      color: "#065f46",
+      fillColor: "#10b981",
+      fillOpacity: 0.95,
+      weight: 3
+    })
+      .addTo(map)
+      .bindPopup(`<b>${plant.name}</b><br>Biogas Drop-off & Weighbridge`);
+
+    // Track all points so the map auto-zooms to fit every K-Means cluster
+    const allPoints = [[plant.lat, plant.lng]];
+    const truckBar = document.getElementById("truckBar");
+
+    // 5. Plot each K-Means truck route with OSRM real roads + Google Maps link
+    routeData.ready_trucks.forEach((truck, idx) => {
+      const color = truckColors[idx % truckColors.length];
+      const pathCoords = [];
+
+      // Create top-bar status pill + Google Maps button for this truck
+      const pill = document.createElement("div");
+      pill.className = "truck-pill";
+      const statsId = `stats-${idx}`;
+      pill.innerHTML = `
+        <span class="color-dot" style="background:${color}"></span>
+        <strong>${truck.truck_id}</strong>
+        <span id="${statsId}">${truck.total_tonnes} T | loading road km...</span>
+        <a class="nav-btn" href="${truck.google_maps_url}" target="_blank">Google Maps GPS</a>
+      `;
+      truckBar.appendChild(pill);
+
+      // Plot numbered farm stops
+      truck.ordered_stops.forEach((stop, stopIndex) => {
+        pathCoords.push([stop.lat, stop.lng]);
+        allPoints.push([stop.lat, stop.lng]);
+
+        L.circleMarker([stop.lat, stop.lng], {
+          radius: 8,
+          color: "#ffffff",
+          fillColor: color,
+          fillOpacity: 0.95,
+          weight: 2
+        })
+          .addTo(map)
+          .bindPopup(
+            `<b>${truck.truck_id} — Stop ${stopIndex + 1}</b><br>` +
+            `${stop.name}<br>Waste: ${stop.tonnes} Tonne`
+          );
+      });
+
+      // Final leg to the biogas plant
+      pathCoords.push([plant.lat, plant.lng]);
+
+      // Fetch real driving road geometry from free OSRM API
+      const osrmCoords = pathCoords.map(([lat, lng]) => `${lng},${lat}`).join(";");
+      const osrmUrl = `https://router.project-osrm.org/route/v1/driving/${osrmCoords}?overview=full&geometries=geojson`;
+
+      fetch(osrmUrl)
+        .then((res) => res.json())
+        .then((data) => {
+          const route = data.routes[0];
+          const roadKm = (route.distance / 1000).toFixed(1);
+          const driveMins = Math.round(route.duration / 60);
+
+          document.getElementById(statsId).textContent =
+            `${truck.total_tonnes} T | ${roadKm} km (~${driveMins} min)`;
+
+          L.geoJSON(route.geometry, {
+            style: { color: color, weight: 5, opacity: 0.85 }
+          }).addTo(map);
+        })
+        .catch(() => {
+          // Offline / Wi-Fi fallback: draw straight dashed line
+          document.getElementById(statsId).textContent =
+            `${truck.total_tonnes} T | ${truck.straight_line_km} km (straight)`;
+
+          L.polyline(pathCoords, {
+            color: color,
+            weight: 4,
+            dashArray: "6, 6"
+          }).addTo(map);
+        });
+    });
+
+    // Fit map view to include every farm and the plant
+    map.fitBounds(L.latLngBounds(allPoints), { padding: [45, 45] });
+  </script>
+</body>
+</html>
